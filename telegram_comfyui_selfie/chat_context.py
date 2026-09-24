@@ -195,7 +195,11 @@ class ChatContextMixin:
         state = self._get_session_state(session_id)
         history = session_schema.get_chat_history(state)
         clean = [
-            {"role": str(msg.get("role") or ""), "content": str(msg.get("content") or "").strip()}
+            {
+                "role": str(msg.get("role") or ""),
+                "content": str(msg.get("content") or "").strip(),
+                **({"origin": str(msg["origin"])} if msg.get("origin") else {}),
+            }
             for msg in messages
             if str(msg.get("role") or "").strip() and str(msg.get("content") or "").strip()
         ]
@@ -205,7 +209,7 @@ class ChatContextMixin:
         from .photo_sharing import record_topic_control
         for message in clean:
             if message["role"] == "user":
-                record_topic_control(state, message["content"])
+                self._apply_topic_closure(session_id, record_topic_control(state, message["content"]))
         try:
             ids = self.app_store.append_messages(session_id, self._context_character_key(session_id), clean)
             from .photo_sharing import record_photo_feedback
@@ -218,6 +222,18 @@ class ChatContextMixin:
         self._apply_history_trim(state, self._history_storage_cap())
         self._save_session_state(session_id, state)
         self._queue_checkpoint_if_needed(session_id, full_snapshot)
+
+    def _apply_topic_closure(self, session_id: str, control: dict[str, Any] | None) -> None:
+        """用户对某个物件收口后，立即把当天生活线里还没发生的同类事件标成跳过。"""
+        needle = str((control or {}).get("needle") or "").strip()
+        if not needle or not hasattr(self, "_close_life_events_for_topic"):
+            return
+        try:
+            closed = self._close_life_events_for_topic(session_id, needle)
+        except Exception:
+            logger.warning("topic closure life plan sync failed", exc_info=True)
+            return
+        self._ulog(session_id, "TOPIC", f"用户收口话题「{needle}」 生活线跳过事件={closed}")
 
     def _ensure_user_history_committed(self, session_id: str, user_text: str) -> None:
         """取消发生在 LLM 返回前时，仍保留已经收到的用户输入。"""
@@ -577,7 +593,19 @@ class ChatContextMixin:
                 if final_text:
                     final_dsml_tool_calls, final_cleaned_text = self._extract_dsml_tool_calls(final_text)
                     final_cleaned_text = final_cleaned_text.strip()
-                final_tool_only = (final_tool_calls and not final_text) or (final_dsml_tool_calls and not final_cleaned_text)
+                final_args_leak = self._looks_like_tool_args_json(final_cleaned_text)
+                if final_args_leak:
+                    # 模型把工具参数当正文回显（如 [{"action":"wear",...}]），不能发给用户。
+                    self._ulog(session_id, "WARN", "chat-final 正文是工具参数 JSON，按空回复重试")
+                    final_msg = dict(final_msg)
+                    final_msg["content"] = ""
+                    final_text = ""
+                    final_cleaned_text = ""
+                final_tool_only = (
+                    (final_tool_calls and not final_text)
+                    or (final_dsml_tool_calls and not final_cleaned_text)
+                    or final_args_leak
+                )
                 if final_tool_only:
                     retry_messages = messages + [{
                         "role": "system",
@@ -605,6 +633,8 @@ class ChatContextMixin:
                         if retry_text:
                             _retry_dsml_tool_calls, retry_cleaned_text = self._extract_dsml_tool_calls(retry_text)
                             retry_cleaned_text = retry_cleaned_text.strip()
+                        if self._looks_like_tool_args_json(retry_cleaned_text):
+                            retry_cleaned_text = ""
                         if retry_cleaned_text:
                             self._ulog(session_id, "WARN", "chat-final returned tool_calls without content; retried text-only")
                             final = retry
@@ -630,6 +660,8 @@ class ChatContextMixin:
                             if recovery_text:
                                 _recovery_dsml_tool_calls, recovery_cleaned_text = self._extract_dsml_tool_calls(recovery_text)
                                 recovery_cleaned_text = recovery_cleaned_text.strip()
+                            if self._looks_like_tool_args_json(recovery_cleaned_text):
+                                recovery_cleaned_text = ""
                             if recovery_cleaned_text:
                                 self._ulog(session_id, "WARN", "chat-final retry still returned empty tool_calls; recovered text-only")
                                 final = recovery
@@ -672,6 +704,8 @@ class ChatContextMixin:
                     empty_error_logged = True
                 content = _strip_llm_thinking_prefixes((final_msg.get("content") or content or "").strip())
                 content = self._strip_dsml_tool_markup(content)
+                if self._looks_like_tool_args_json(content):
+                    content = ""
             except Exception as exc:
                 logger.warning("final chat completion after tool call failed: %s", exc)
                 self._record_llm_error_log(
@@ -684,6 +718,9 @@ class ChatContextMixin:
                 )
         else:
             content = self._strip_dsml_tool_markup(content)
+            if self._looks_like_tool_args_json(content):
+                self._ulog(session_id, "WARN", "chat 正文是工具参数 JSON，已丢弃")
+                content = ""
 
         scene = self._handle_leaked_image_text(content)
         if scene:
@@ -765,7 +802,7 @@ class ChatContextMixin:
         history = session_schema.get_chat_history(state)
         stored_user_text = self._sanitize_user_history_text(history_user_text if history_user_text is not None else user_text)
         from .photo_sharing import record_topic_control
-        record_topic_control(state, stored_user_text)
+        self._apply_topic_closure(session_id, record_topic_control(state, stored_user_text))
         new_messages = [{"role": "user", "content": stored_user_text}]
         if content:
             new_messages.append({"role": "assistant", "content": content})
@@ -939,11 +976,15 @@ class ChatContextMixin:
         cliche_note = self._recent_reply_cliche_reminder(state)
         if cliche_note:
             system_dynamic += f"\n{cliche_note}\n"
+        object_note = self._recent_object_repeat_reminder(state, user_text)
+        if object_note:
+            system_dynamic += f"\n{object_note}\n"
         dynamic_signature = "\n".join([
             f"scene_stale={int(scene_stale)}",
             f"intimate={int(intimate_scene)}",
             f"world_dynamic={world_dynamic or 'off'}",
             f"cliche={int(bool(cliche_note))}",
+            f"objects={int(bool(object_note))}",
         ])
         if include_dynamic_tail:
             self._track_dynamic_context_change(session_id, dynamic_signature)
@@ -1092,6 +1133,19 @@ class ChatContextMixin:
         cleaned = DSML_INVOKE_RE.sub("", cleaned)
         cleaned = DSML_ANY_TAG_RE.sub("", cleaned)
         return cleaned.strip()
+
+    @staticmethod
+    def _looks_like_tool_args_json(text: str) -> bool:
+        """整段正文是 JSON 对象/对象数组时视为工具参数回显，聊天回复不可能是这种形态。"""
+        text = str(text or "").strip()
+        if len(text) < 2 or text[0] not in "[{" or text[-1] not in "]}":
+            return False
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            return False
+        items = parsed if isinstance(parsed, list) else [parsed]
+        return bool(items) and all(isinstance(item, dict) for item in items)
 
     @classmethod
     def _extract_dsml_tool_calls(cls, text: str) -> tuple[list[dict[str, Any]], str]:
@@ -1331,6 +1385,51 @@ class ChatContextMixin:
             f"语气提醒：你最近几轮回复反复用到「{shown}」这类描写，本轮不要再用这些词，"
             "换一种表达，或干脆不写神态小动作。"
         )
+
+    def _recent_object_repeat_reminder(self, state: dict[str, Any], user_text: str = "") -> str:
+        """最近几条 assistant 消息（含推送文案）反复提到、用户却没接的物件，以及用户已收口的物件。
+
+        物件词表来自推送 photo_brief 的 mentioned_objects/main_subject 与用户收口记录，
+        注入动态尾部，不影响前缀缓存；用户本轮主动提到的物件不提醒。
+        """
+        from .photo_sharing import (
+            OBJECT_COOLDOWN_SECONDS, active_topic_needles, entry_objects, object_in_text, recent_photo_entries,
+        )
+        try:
+            active = self._active_chat_history(state)
+        except Exception:
+            active = session_schema.get_chat_history(state)
+        assistant_texts = [
+            str(m.get("content") or "") for m in active
+            if m.get("role") == "assistant" and str(m.get("content") or "").strip()
+        ][-RECENT_REPLY_CLICHE_WINDOW:]
+        user_texts = [
+            str(m.get("content") or "") for m in active
+            if m.get("role") == "user" and str(m.get("content") or "").strip()
+        ][-RECENT_REPLY_CLICHE_WINDOW:]
+        closed = [obj for obj in active_topic_needles(state) if not object_in_text(obj, user_text or "")]
+        now = time.time()
+        candidates: list[str] = []
+        for entry in recent_photo_entries(state, now):
+            if now - float(entry.get("ts") or entry.get("timestamp") or 0) > OBJECT_COOLDOWN_SECONDS:
+                continue
+            for obj in entry_objects(entry):
+                if obj not in candidates and obj not in closed:
+                    candidates.append(obj)
+        repeated = [
+            obj for obj in candidates
+            if sum(1 for text in assistant_texts if object_in_text(obj, text)) >= RECENT_REPLY_CLICHE_MIN_HITS
+            and not any(object_in_text(obj, text) for text in [*user_texts, user_text or ""])
+        ]
+        parts: list[str] = []
+        if closed:
+            parts.append(f"用户已经表示「{'、'.join(closed[:4])}」这件事结束了或不想再听，不要再提。")
+        if repeated:
+            parts.append(
+                f"你最近几条消息已经反复提到「{'、'.join(repeated[:4])}」，用户没有接这个话题；"
+                "本轮不要再提，除非用户主动问起。"
+            )
+        return ("话题提醒：" + "".join(parts)) if parts else ""
 
     def _reply_length_directive(self) -> str:
         """按配置给聊天回复加长度约束（提示词层面，不截断）。空=不限制。"""
@@ -1706,16 +1805,17 @@ class ChatContextMixin:
         return session_schema.get_checkpoint_summary(state)
 
     def _character_history_summary_context(self, session_id: str) -> str:
+        from .prompt_layout import strip_directive_sections
         key = self._context_character_key(session_id)
         try:
             meta = self.app_store.get_context_meta(session_id, key)
             summary = (meta.get("character_history_summary") or "").strip()
             if summary:
-                return summary
+                return strip_directive_sections(summary)
         except Exception:
             logger.debug("character history summary lookup failed", exc_info=True)
         state = self._get_session_state(session_id)
-        return session_schema.get_character_history_summary(state)
+        return strip_directive_sections(session_schema.get_character_history_summary(state))
 
     def _checkpoint_summary_durable_context(self, session_id: str, character_key: str | None = None) -> str:
         """给 checkpoint 摘要器看的长期依据，只用于去重和归属判断。"""
@@ -1852,7 +1952,9 @@ class ChatContextMixin:
             if caption:
                 parts.append(f"配文：{caption[:80]}")
             body = "；".join(parts) or "一张贴合当时对话的照片"
-            return {"role": "system", "content": f"{PHOTO_RECORD_PREFIX}：{body}"}
+            return {"role": "system", "content": ChatContextMixin._shorten_photo_record(f"{PHOTO_RECORD_PREFIX}：{body}")}
+        if content.startswith(PHOTO_RECORD_PREFIX + "："):
+            return {"role": "system", "content": ChatContextMixin._shorten_photo_record(content)}
         if content.startswith("衣橱状态（") and "state_json:" in content:
             try:
                 parsed = json.loads(content.split("state_json:", 1)[1].strip())
@@ -1870,6 +1972,32 @@ class ChatContextMixin:
                 tail = ("；" + "；".join(extra)) if extra else ""
                 return {"role": "system", "content": f"衣橱记录（当前真实着装，后续以此为准）：现在穿 {outfit}{tail}"}
         return dict(msg)
+
+    @staticmethod
+    def _shorten_photo_record(content: str) -> str:
+        """照片记录里的实际场景只保留开头（按句截断），视角/意图与配文原样保留。
+
+        只依赖记录本身，同一条记录每次渲染结果相同，不破坏前缀缓存。
+        """
+        from .photo_sharing import PHOTO_RECORD_SCENE_LIMIT, photo_scene_summary
+        prefix = PHOTO_RECORD_PREFIX + "："
+        if not content.startswith(prefix):
+            return content
+        body = content[len(prefix):]
+        caption_tail = ""
+        if "｜配文：" in body:
+            body, caption = body.split("｜配文：", 1)
+            caption_tail = "｜配文：" + caption
+        detail_tail = ""
+        match = re.search(r"（[^（）]*）$", body)
+        if match:
+            detail_tail = match.group(0)
+            body = body[:match.start()]
+        scene = body.strip()
+        if len(scene) <= PHOTO_RECORD_SCENE_LIMIT:
+            return content
+        scene = photo_scene_summary({"scene": scene}, limit=PHOTO_RECORD_SCENE_LIMIT)
+        return f"{prefix}{scene}{detail_tail}{caption_tail}"
 
     @staticmethod
     def _collapse_adjacent_wardrobe_records(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -2217,6 +2345,7 @@ class ChatContextMixin:
                     {
                         "role": str(message.get("role") or ""),
                         "content": str(message.get("content") or ""),
+                        **({"origin": str(message["origin"])} if message.get("origin") else {}),
                     }
                     for message in pending
                     if int(message.get("id") or 0) > until_id
@@ -2319,6 +2448,30 @@ class ChatContextMixin:
         roles: set[str] | None = None,
     ) -> str:
         entries: list[tuple[str, str]] = []
+        # 角色主动推送（origin=push）是 bot 自己说的话，不是已发生的事实：
+        # 用户接着回复时只保留最后一条供承接，其余合并成一句备注；没人回应的整段只留备注。
+        # 否则 dream 日记会把推送里编的物件写成角色真实经历，再被生活线当成"重复证据"固化成惯例。
+        pending_push: list[tuple[list[tuple[str, str]], str]] = []
+        held_photos: list[tuple[str, str]] = []
+
+        def flush_push(replied: bool) -> None:
+            if not pending_push:
+                return
+            if replied:
+                skipped = len(pending_push) - 1
+                if skipped:
+                    entries.append(("_note", f"（此前角色另外主动发了 {skipped} 条照片分享，用户没有回应）"))
+                photo_lines, caption = pending_push[-1]
+                entries.extend(photo_lines)
+                entries.append(("assistant", f"Assistant: {caption}"))
+            else:
+                entries.append((
+                    "_note",
+                    f"（角色主动发了 {len(pending_push)} 条照片分享，用户没有回应；"
+                    "分享里提到的准备、等待和物件不代表已经发生的事实）",
+                ))
+            pending_push.clear()
+
         for msg in messages:
             if "_formatted_chunk" in msg:
                 chunk = str(msg.get("_formatted_chunk") or "")
@@ -2332,8 +2485,22 @@ class ChatContextMixin:
             content = str(msg.get("content") or "").strip()
             if role == "user":
                 content = ChatContextMixin._sanitize_user_history_text(content)
-            if content:
-                entries.append((role, f"{name}: {content}"))
+            if not content:
+                continue
+            if role == "system" and content.startswith((PHOTO_RECORD_PREFIX, LEGACY_PHOTO_RECORD_PREFIX)):
+                held_photos.append((role, f"{name}: {content}"))
+                continue
+            if role == "assistant" and str(msg.get("origin") or "") == "push":
+                pending_push.append((list(held_photos), content))
+                held_photos.clear()
+                continue
+            if role in ("user", "assistant"):
+                flush_push(replied=(role == "user"))
+                entries.extend(held_photos)
+                held_photos.clear()
+            entries.append((role, f"{name}: {content}"))
+        flush_push(replied=False)
+        entries.extend(held_photos)
         if not entries:
             return ""
         groups: list[list[str]] = []

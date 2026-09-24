@@ -854,6 +854,16 @@ class LLMRuntimeMixin:
         return self._resolved_models_match(chat, vision)
 
     @staticmethod
+    def _strip_internal_message_fields(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """历史消息上的内部标记（来源 origin、下划线字段）不下发给模型端点。"""
+        cleaned: list[dict[str, Any]] = []
+        for message in messages:
+            if isinstance(message, dict) and any(key == "origin" or str(key).startswith("_") for key in message):
+                message = {k: v for k, v in message.items() if k != "origin" and not str(k).startswith("_")}
+            cleaned.append(message)
+        return cleaned
+
+    @staticmethod
     def _strip_image_content_from_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """移除多模态图片 part，供不支持图片的辅助模型安全复用消息。"""
         cleaned_messages: list[dict[str, Any]] = []
@@ -938,7 +948,7 @@ class LLMRuntimeMixin:
             vision_resolved = self._resolved_llm_config("vision", session_id)
             if not self._resolved_models_match(resolved, vision_resolved):
                 request_messages = self._strip_image_content_from_messages(messages)
-        body["messages"] = request_messages
+        body["messages"] = self._strip_internal_message_fields(request_messages)
         thinking = bool(resolved.get("thinking"))
         thinking_effort = str(resolved.get("thinking_effort") or "").strip().lower()
         control = str(resolved.get("thinking_control") or "model_name")

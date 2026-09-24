@@ -149,15 +149,22 @@ class LongTermMemoryStore:
                 (row for row in candidates if re.sub(r"\s+", "", str(row["summary"] or "")).lower() == normalized_key),
                 None,
             )
+            replace_summary = None
+            if existing is None and kind not in ("manual", USER_PROFILE_KIND):
+                # 一条几乎被另一条完整包含时并入旧条目（保留更长的一版），避免同一件事占两条记忆。
+                existing = next((row for row in candidates if memory_near_duplicate(summary, str(row["summary"] or ""))), None)
+                if existing is not None and len(summary) > len(str(existing["summary"] or "")):
+                    replace_summary = summary
             if existing:
                 merged_tags = normalize_tags(json.loads(existing["tags"] or "[]") + tag_list)
                 conn.execute(
                     """
                     UPDATE memories
-                    SET tags = ?, importance = ?, source = ?, updated_at = ?
+                    SET summary = COALESCE(?, summary), tags = ?, importance = ?, source = ?, updated_at = ?
                     WHERE id = ?
                     """,
                     (
+                        replace_summary,
                         json.dumps(merged_tags, ensure_ascii=False),
                         max(int(existing["importance"]), importance),
                         source or "",
@@ -711,6 +718,28 @@ def format_memory_lines(memories: list[dict[str, Any]], *, with_ids: bool = True
 # 单条记忆的字符上限：用户画像是唯一置顶的合并条目，允许更长；其它记忆一条只写一个事实。
 MEMORY_SUMMARY_CHAR_LIMIT = 150
 USER_PROFILE_SUMMARY_CHAR_LIMIT = 600
+
+
+def _memory_bigrams(text: str) -> set[str]:
+    cleaned = re.sub(r"[^\w\u4e00-\u9fff]", "", str(text or "").lower())
+    return {cleaned[i:i + 2] for i in range(len(cleaned) - 1)}
+
+
+def memory_near_duplicate(left: str, right: str) -> bool:
+    """较短一条几乎完整包含在较长一条里时视为重复，合并后保留较长的一版，不丢信息。
+
+    只差一个数字/日期的两条（如改期）不算重复；同一话题下措辞不同的事实也不合并，交给 dream 整理。
+    """
+    a, b = str(left or "").strip(), str(right or "").strip()
+    if not a or not b:
+        return False
+    short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+    if not set(re.findall(r"\d+", short)) <= set(re.findall(r"\d+", long_)):
+        return False
+    big_short, big_long = _memory_bigrams(short), _memory_bigrams(long_)
+    if len(big_short) < 6:
+        return False
+    return len(big_short & big_long) / len(big_short) >= 0.85
 
 
 def summary_char_limit(kind: str) -> int:

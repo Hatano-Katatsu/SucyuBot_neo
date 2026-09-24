@@ -1,6 +1,14 @@
 from __future__ import annotations
 
-from .photo_sharing import PhotoContentSkipped, normalize_photo_brief, photo_repeat_reason, recent_photo_entries
+from .photo_sharing import (
+    PhotoContentSkipped,
+    blocked_objects,
+    normalize_photo_brief,
+    photo_repeat_reason,
+    recent_photo_entries,
+    text_hits_blocked,
+    unanswered_push_count,
+)
 
 import asyncio
 import json
@@ -314,6 +322,56 @@ class SchedulerRuntimeMixin:
         topics = session_schema.get_recent_push_topics(state)
         return sum(1 for t in topics if isinstance(t, dict) and float(t.get("ts") or 0) > last_user_ts)
 
+    def _push_conversation_busy_reason(self, state: dict[str, Any], now_ts: float | None = None) -> str:
+        """用户最近还在聊时不发独立生活话题的普通推送；续场推送不受影响。"""
+        try:
+            minutes = float(self.config.get("push_active_conversation_minutes", 120) or 0)
+        except (TypeError, ValueError):
+            minutes = 120.0
+        last_user = float(session_schema.get_last_message_time(state) or 0)
+        now_ts = time.time() if now_ts is None else now_ts
+        if minutes > 0 and last_user and 0 <= now_ts - last_user < minutes * 60:
+            return f"用户 {(now_ts - last_user) / 60:.0f} 分钟前还在对话，{minutes:g} 分钟内不插播独立话题"
+        return ""
+
+    def _unanswered_push_backoff_reason(self, state: dict[str, Any], now_ts: float | None = None) -> str:
+        """连续没人回复时逐级拉长普通推送间隔，最后只保留早安。
+
+        默认连续 3 条未回复后普通推送间隔至少 4 小时，6 条后至少 8 小时，9 条后停发普通推送；
+        用户一回复就归零。
+        """
+        try:
+            threshold = max(1, int(self.config.get("push_unanswered_backoff_after", 3) or 3))
+        except (TypeError, ValueError):
+            threshold = 3
+        try:
+            base_hours = max(0.5, float(self.config.get("push_unanswered_backoff_hours", 4) or 4))
+        except (TypeError, ValueError):
+            base_hours = 4.0
+        now_ts = time.time() if now_ts is None else now_ts
+        count = unanswered_push_count(state, now_ts)
+        if count < threshold:
+            return ""
+        level = (count - threshold) // threshold + 1
+        if level >= 3:
+            return f"用户连续 {count} 条推送未回复，暂停普通推送，只保留早安"
+        gap_hours = base_hours * (2 ** (level - 1))
+        entries = recent_photo_entries(state, now_ts)
+        last_push = max((float(e.get("ts") or e.get("timestamp") or 0) for e in entries), default=0.0)
+        if last_push and now_ts - last_push < gap_hours * 3600:
+            return f"用户连续 {count} 条推送未回复，退避间隔 {gap_hours:g} 小时未到"
+        return ""
+
+    def _is_push_caption_message(self, state: dict[str, Any], message: dict[str, Any], captions: set[str] | None = None) -> bool:
+        """历史里的 assistant 消息是否是推送文案（新数据看 origin，旧数据按已发推送的配文比对）。"""
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            return False
+        if str(message.get("origin") or "") == "push":
+            return True
+        if captions is None:
+            captions = {str(e.get("caption") or "").strip() for e in recent_photo_entries(state)}
+        return str(message.get("content") or "").strip() in captions
+
     def _push_topic_search_quota_ok(self, state: dict[str, Any], today: str) -> bool:
         if session_schema.get_push_topic_search_date(state) != today:
             return True
@@ -444,13 +502,14 @@ class SchedulerRuntimeMixin:
                     return [f"接着用户说的「{content[:80]}」这件事，顺口提起其中一个细节。"]
         if hasattr(self, "_load_life_plan_row"):
             try:
+                blocked = blocked_objects(state)
                 row = self._load_life_plan_row(session_id)
                 events = (((row or {}).get("payload") or {}).get("today") or {}).get("events") or []
                 for event in events:
-                    if not isinstance(event, dict):
+                    if not isinstance(event, dict) or event.get("status") == "skipped":
                         continue
                     text = " ".join(str(event.get("text") or "").split())
-                    if text:
+                    if text and not text_hits_blocked(text, blocked):
                         return [f"顺口提起今日生活线里的这件小事:「{text[:80]}」。"]
             except Exception:
                 pass
@@ -476,9 +535,13 @@ class SchedulerRuntimeMixin:
         if persona:
             parts.append(f"人设摘要: {persona[:400]}")
         recent_dialogue_lines: list[str] = []
-        for message in session_schema.get_chat_history(state)[-6:]:
-            if not isinstance(message, dict):
-                continue
+        push_captions = {str(e.get("caption") or "").strip() for e in recent_photo_entries(state)}
+        # 只放用户真实说过的话和直接回应它的角色回复；角色自己的推送文案不算"对话"，
+        # 否则 dialogue 引导会承接 bot 自己编的物件（例如用户从没提过的葡萄）。
+        for message in [
+            m for m in session_schema.get_chat_history(state)
+            if isinstance(m, dict) and not self._is_push_caption_message(state, m, push_captions)
+        ][-6:]:
             role = str(message.get("role") or "").strip().lower()
             if role not in ("user", "assistant"):
                 continue
@@ -540,13 +603,17 @@ class SchedulerRuntimeMixin:
                     texture = str(today_plan.get("texture") or "").strip()
                     events = today_plan.get("events") or []
                     life_bits: list[str] = []
+                    blocked_for_life = blocked_objects(state)
+                    texture = "\n".join(
+                        line for line in texture.splitlines() if not text_hits_blocked(line, blocked_for_life)
+                    ).strip()
                     if texture:
                         life_bits.append(f"今日底色: {texture}")
                     for ev in events[:5]:
-                        if not isinstance(ev, dict):
+                        if not isinstance(ev, dict) or ev.get("status") == "skipped":
                             continue
                         ev_text = str(ev.get("text") or "").strip()
-                        if ev_text:
+                        if ev_text and not text_hits_blocked(ev_text, blocked_for_life):
                             life_bits.append(ev_text[:80])
                     if life_bits:
                         parts.append(
@@ -587,6 +654,12 @@ class SchedulerRuntimeMixin:
             status = "不可用，且没有可复用列表"
         parts.append(f"网络话题状态: {status}。")
         parts.append(f"推送结束后补充网络话题的今日配额: {'可用' if search_ok else '已用完或未配置'}。")
+        blocked = blocked_objects(state)
+        if blocked:
+            parts.append(
+                "近期反复出现或用户已收口的物件（引导里不要再出现，含这些物件的引导会被丢弃）: "
+                + "、".join(blocked[:12])
+            )
         return "\n".join(parts)
 
     async def _curate_push_web_topic_pool(
@@ -883,10 +956,25 @@ class SchedulerRuntimeMixin:
             direction = "independent"
         if direction not in ("dialogue", "independent", "character_interaction"):
             direction = "independent"
+        forced_reason = ""
+        if direction == "dialogue":
+            has_user_message = any(
+                isinstance(m, dict) and m.get("role") == "user" for m in session_schema.get_chat_history(state)
+            )
+            pushes_since = self._pushes_since_last_user_message(state)
+            if not has_user_message:
+                forced_reason = "没有可承接的用户发言"
+            elif pushes_since >= 2:
+                forced_reason = f"用户上次发言后已推送 {pushes_since} 次"
+            if forced_reason:
+                direction = "independent"
         default_source = "dialogue" if direction == "dialogue" else "life"
         topic_items = [] if direction == "character_interaction" else self._normalize_push_topic_items(
             parsed.get("topic_guides") or [], default_source=default_source, limit=3,
         )
+        if forced_reason:
+            # 模型想承接但代码层不允许：dialogue 条目改按生活线处理前先丢弃，避免继续追着用户说旧话题。
+            topic_items = [item for item in topic_items if item["source"] != "dialogue"]
         if direction == "character_interaction":
             topic_items = []
         elif direction == "dialogue":
@@ -900,12 +988,23 @@ class SchedulerRuntimeMixin:
                     item["source"] == "web" and item["guide"].casefold() in pool_keys
                 )
             ]
+        blocked = blocked_objects(state)
+        dropped_blocked = [item["guide"] for item in topic_items if text_hits_blocked(item["guide"], blocked)]
+        if dropped_blocked:
+            topic_items = [item for item in topic_items if not text_hits_blocked(item["guide"], blocked)]
+            self._ulog(
+                session_id, "PUSH",
+                f"丢弃含冷却/收口物件的引导 {len(dropped_blocked)} 条 objects={'、'.join(blocked[:6])}",
+            )
         if not topic_items and direction != "character_interaction":
             fallback_direction = "dialogue" if direction == "dialogue" else "life"
             topic_items = [
                 {"source": default_source, "guide": guide}
                 for guide in self._fallback_push_topic_guides(session_id, state, fallback_direction)
+                if not text_hits_blocked(guide, blocked)
             ][:3]
+            if not topic_items:
+                topic_items = [{"source": "life", "guide": "顺口提起角色此刻正在做的一件小事，落到一个可见的物件或动作上。"}]
         topic_guides = [item["guide"] for item in topic_items]
 
         post_search_query = ""
@@ -933,6 +1032,8 @@ class SchedulerRuntimeMixin:
                     post_search_query, str(parsed.get("search_topic") or ""),
                 )
         reason = str(parsed.get("reason") or "").strip()[:200]
+        if forced_reason:
+            reason = f"改为 independent：{forced_reason}；原理由: {reason}"[:240]
         self._ulog(
             session_id, "PUSH",
             f"话题模式={direction} guides={topic_items!r} post_interest=\"{post_search_interest[:40]}\" "
@@ -1036,8 +1137,9 @@ class SchedulerRuntimeMixin:
         topic_guides: list[str] | None = None,
         photo_brief: dict[str, Any] | None = None,
         message_id: int | None = None,
+        push_source: str = "scheduled",
     ) -> None:
-        """推送成功后追加话题日志（跨 /新场景 保留）。"""
+        """推送成功后追加话题日志（跨 /新场景 保留）。来源标记供未回复退避区分手动/续场推送。"""
         from .image_planning import _push_topic_signature
         from .photo_sharing import photo_scene_summary
         state = self._get_session_state(session_id)
@@ -1049,7 +1151,8 @@ class SchedulerRuntimeMixin:
                     and time.time() - float(entry.get("ts") or entry.get("timestamp") or 0) < 5):
                 continue
             topics.append({k: entry[k] for k in ("ts", "caption", "scene", "topic", "direction", "search_query",
-                           "topic_guides", "photo_brief", "message_id", "user_feedback", "visual_summary") if k in entry})
+                           "topic_guides", "photo_brief", "message_id", "user_feedback", "visual_summary",
+                           "push_source", "source_kind") if k in entry})
             topics[-1]["ts"] = float(entry.get("ts") or entry.get("timestamp") or 0)
             topics[-1]["visual_summary"] = photo_scene_summary(entry)
         sent = next((p for p in reversed(session_schema.get_sent_photos_history(state))
@@ -1067,6 +1170,7 @@ class SchedulerRuntimeMixin:
             "direction": (direction or "").strip().lower(),
             "search_query": (search_query or "").strip()[:120],
             "topic_guides": self._normalize_push_topic_guides(topic_guides or [], limit=3),
+            "push_source": push_source if push_source in ("scheduled", "followup", "manual") else "scheduled",
         })
         # 保留至多七天、32 条；规划只消费紧凑最近记录。
         session_schema.set_recent_push_topics(state, topics[-32:])
@@ -2385,7 +2489,9 @@ class SchedulerRuntimeMixin:
         # 避免 LLM 等待期间用户切换角色导致旧角色提要写进新角色。
         key = str(character_key or "").strip()
         meta = self.app_store.get_context_meta(session_id, key)
-        previous = (meta.get("character_history_summary") or "").strip()
+        from .prompt_layout import strip_directive_sections
+        # 旧提要里的导演指令段不再作为输入，避免模型照着上一版继续生成。
+        previous = strip_directive_sections((meta.get("character_history_summary") or "").strip())
         diary_text = "\n\n".join(f"[{d.get('diary_date')}]\n{d.get('content','')}" for d in diaries)
         long_memory = ""
         try:
@@ -2447,6 +2553,9 @@ class SchedulerRuntimeMixin:
             "日记是当前 bot 角色的一人称记录；日记里的「我」指角色本人，「用户」「对方」指人类用户。"
             "必须保持角色和用户的视角归属，不要把用户的动作、承诺、情绪写成角色的，也不要反过来。"
             "建议结构为「关系/剧情惯性」「角色心理与心情界定」「未解事件」三段，内容必须精炼。"
+            "「未解事件」只收用户参与的约定、用户提出的问题和主线剧情转折，最多 4 条；"
+            "角色自己的家务琐事、照顾清单和小物件（留的饭、剥好的水果、没收的衣服、没按平的书角之类）不算未解事件，"
+            "角色反复提起而用户没有回应的事项也不要写进来。也不要在任何段落里罗列角色日常照顾的具体物件清单。"
             "只写已经发生的事实、当前心理状态和悬而未决的事项；不要写「演绎提示」「可用钩子」「可复用的说法」"
             "「适合摆出的姿态」这类给编剧看的导演指令或扮演建议——聊天模型会把它们当成每轮必须复用的台词，"
             "导致回复反复围绕同一组梗。不要写死具体台词、地点、日程或剧情分支。"
@@ -2730,7 +2839,9 @@ class SchedulerRuntimeMixin:
         if not self._post_chat_push_quota_ok(session_id, state, local_dt):
             self._ulog(session_id, "PUSH", "跳过对话后续场推送: quota/cooldown")
             return False
-        ok = await self._sched_fire(session_id, local_dt, mode_override="followup", skip_active_check=True)
+        ok = await self._sched_fire(
+            session_id, local_dt, mode_override="followup", skip_active_check=True, push_source="followup",
+        )
         if ok:
             session_schema.set_post_chat_push_count(state, session_schema.get_post_chat_push_count(state) + 1)
             session_schema.set_last_post_chat_push_time(state, time.time())
@@ -2748,6 +2859,7 @@ class SchedulerRuntimeMixin:
         mark_morning: bool = False,
         skip_active_check: bool = False,
         temporary_system_prompt: str = "",
+        push_source: str = "scheduled",
     ):
         """启动后台推送任务，并只在实际成功后写完成标记。"""
 
@@ -2762,6 +2874,7 @@ class SchedulerRuntimeMixin:
                     mode_override=mode_override,
                     skip_active_check=skip_active_check,
                     temporary_system_prompt=temporary_system_prompt,
+                    push_source=push_source,
                 )
             except asyncio.CancelledError:
                 if trigger_time:
@@ -3004,6 +3117,7 @@ class SchedulerRuntimeMixin:
         character_lock_held: bool = False,
         temporary_system_prompt: str = "",
         fail_fast: bool = False,
+        push_source: str = "scheduled",
     ) -> bool:
         if not session_id:
             return False
@@ -3017,6 +3131,7 @@ class SchedulerRuntimeMixin:
                 character_lock_held=character_lock_held,
                 temporary_system_prompt=temporary_system_prompt,
                 fail_fast=fail_fast,
+                push_source=push_source,
             )
 
     async def _sched_fire_unlocked(
@@ -3028,6 +3143,7 @@ class SchedulerRuntimeMixin:
         character_lock_held: bool = False,
         temporary_system_prompt: str = "",
         fail_fast: bool = False,
+        push_source: str = "scheduled",
     ) -> bool:
         if not session_id or (not skip_active_check and session_id in self._active_pushes):
             return False
@@ -3068,6 +3184,13 @@ class SchedulerRuntimeMixin:
                     mode = "ntr"
                 if mode == "normal" and purity == 0 and random.random() < 0.4:
                     mode = "ntr"
+            if mode == "normal" and not skip_active_check and not temporary_system_prompt:
+                busy = self._push_conversation_busy_reason(state)
+                if busy:
+                    raise PhotoContentSkipped("推送本窗口跳过：" + busy, code="conversation_active")
+                backoff = self._unanswered_push_backoff_reason(state)
+                if backoff:
+                    raise PhotoContentSkipped("推送本窗口跳过：" + backoff, code="unanswered_backoff")
             self._record_push_diagnostic(session_id, attempt_id, mode, "attempt")
             # dream 是角色每日整理（前一天日记 + 角色背景/历史总结），与推送叙事模式解耦：
             # morning 语义必然触发；purity=-1 等覆盖产生的 NTR 推送今日尚未整理时也补跑一次，
@@ -3279,10 +3402,11 @@ class SchedulerRuntimeMixin:
                 )
                 # 推送文案在用户眼里就是角色说的一段话；作为 assistant 消息进历史，
                 # 用户回复推送时模型才能看到"我刚说了什么"，而不是只有一条低权重照片记录。
+                # origin=push 标记来源：dream/记忆/生活线/话题决策不把没人回应的推送当成已发生的事。
                 if caption:
                     self._append_photo_history_message(
                         session_id,
-                        {"role": "assistant", "content": caption},
+                        {"role": "assistant", "content": caption, "origin": "push"},
                     )
                 self._commit_image_state_mutation(session_id, state_mutation)
                 if local_interaction:
@@ -3301,6 +3425,7 @@ class SchedulerRuntimeMixin:
                     topic_guides=push_topic_guides,
                     photo_brief=photo_brief,
                     message_id=message_id,
+                    push_source=push_source,
                 )
                 self._record_push_diagnostic(session_id, attempt_id, mode, "sent", brief=photo_brief, message_id=message_id)
                 if mode == "normal" and post_push_search_query:
@@ -3327,8 +3452,8 @@ class SchedulerRuntimeMixin:
                 self._record_push_diagnostic(session_id, attempt_id, mode, "failed", "image_generation")
                 logger.error("scheduled generate failed: %s", err)
                 return False
-        except PhotoContentSkipped:
-            self._record_push_diagnostic(session_id, attempt_id, mode, "skipped", "no_fresh_content")
+        except PhotoContentSkipped as exc:
+            self._record_push_diagnostic(session_id, attempt_id, mode, "skipped", getattr(exc, "code", "") or "no_fresh_content")
             raise
         except asyncio.CancelledError:
             self._record_push_diagnostic(session_id, attempt_id, mode, "cancelled")

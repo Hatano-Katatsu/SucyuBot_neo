@@ -27,6 +27,30 @@ def _compact_text(value: Any, limit: int = 400) -> str:
     return text[:limit].rstrip() + ("..." if len(text) > limit else "")
 
 
+# 生活线的目标与事件一条只写一件事：实测模型会把日常照顾写成「汤照温、蛋照卧、葡萄照剥」式惯例清单，
+# 当日事件每天复刻同一组物件，推送就天天围着它们转。
+LIFE_GOAL_TEXT_LIMIT = 80
+LIFE_EVENT_TEXT_LIMIT = 60
+LIFE_NOTE_TEXT_LIMIT = 80
+
+
+def _single_matter_text(value: Any, limit: int) -> str:
+    """取第一件事：按句号/分号截第一句，顿号并列三项以上只留第一项，超长在逗号处截断。"""
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not text:
+        return ""
+    first = next((part.strip() for part in re.split(r"[。；;！!？?]", text) if part.strip()), text)
+    head, sep, tail = first.partition("：")
+    if sep and tail.count("、") >= 2:
+        first = f"{head}：{tail.split('、')[0]}"
+    elif not sep and first.count("、") >= 2:
+        first = first.split("、")[0]
+    if len(first) > limit:
+        cut = first.rfind("，", 0, limit)
+        first = first[:cut] if cut >= limit // 2 else first[:limit]
+    return first.strip(" ，,、：:")
+
+
 def _compact_dimension(value: Any) -> str:
     text = _compact_text(value, 24)
     return text.strip("[]【】（）()：:，,。；; ")
@@ -121,10 +145,19 @@ class LifePlanMixin:
             pass
         if not history_summary:
             history_summary = session_schema.get_character_history_summary(context)
+        from .prompt_layout import strip_directive_sections
+        history_summary = strip_directive_sections(history_summary)
 
         recent_context: list[dict[str, str]] = []
         try:
+            from .photo_sharing import recent_photo_entries
+            push_captions = {str(e.get("caption") or "").strip() for e in recent_photo_entries(context)}
             for msg in session_schema.get_chat_history(context)[-12:]:
+                if msg.get("role") == "assistant" and (
+                    str(msg.get("origin") or "") == "push" or str(msg.get("content") or "").strip() in push_captions
+                ):
+                    # 角色自己发的推送文案不是生活证据，不能让生活线从中"学到"惯例。
+                    continue
                 if msg.get("role") in {"user", "assistant"} and str(msg.get("content") or "").strip():
                     recent_context.append({
                         "role": str(msg.get("role") or ""),
@@ -265,7 +298,7 @@ class LifePlanMixin:
     ) -> dict[str, Any] | None:
         if not isinstance(item, dict):
             return None
-        text = _compact_text(item.get("text"), 220)
+        text = _single_matter_text(item.get("text"), LIFE_GOAL_TEXT_LIMIT)
         if not text:
             return None
         gid = str(item.get("id") or "").strip() or self._life_next_id(existing, prefix)
@@ -288,13 +321,13 @@ class LifePlanMixin:
                 goal["dimension"] = dimension
         else:
             goal["parent_id"] = str(item.get("parent_id") or "").strip()
-            goal["progress_note"] = _compact_text(item.get("progress_note"), 240)
+            goal["progress_note"] = _single_matter_text(item.get("progress_note"), LIFE_NOTE_TEXT_LIMIT)
         return goal
 
     def _normalize_life_event(self, item: Any, *, today_date: str, existing: list[dict[str, Any]]) -> dict[str, Any] | None:
         if not isinstance(item, dict):
             return None
-        text = _compact_text(item.get("text") or item.get("summary") or item.get("description"), 220)
+        text = _single_matter_text(item.get("text") or item.get("summary") or item.get("description"), LIFE_EVENT_TEXT_LIMIT)
         if not text:
             return None
         eid = str(item.get("id") or "").strip() or self._life_next_id(existing, "e")
@@ -524,11 +557,11 @@ class LifePlanMixin:
             if name in {"progress", "update_mid"} and oid:
                 for mid in mids:
                     if mid.get("id") == oid:
-                        note = _compact_text(_g("note", "progress_note", "description"), 240)
+                        note = _single_matter_text(_g("note", "progress_note", "description"), LIFE_NOTE_TEXT_LIMIT)
                         if note:
                             mid["progress_note"] = note
                         if _g("text"):
-                            mid["text"] = _compact_text(_g("text"), 220)
+                            mid["text"] = _single_matter_text(_g("text"), LIFE_GOAL_TEXT_LIMIT) or mid.get("text", "")
                         mid["updated_date"] = today_date
                         applied = True
                         break
@@ -539,7 +572,7 @@ class LifePlanMixin:
                             item["status"] = "achieved" if name == "achieve" else "abandoned"
                             item["updated_date"] = today_date
                             if _g("reason") and "progress_note" in item:
-                                item["progress_note"] = _compact_text(_g("reason"), 240)
+                                item["progress_note"] = _single_matter_text(_g("reason"), LIFE_NOTE_TEXT_LIMIT)
                             applied = True
                             break
                     if applied:
@@ -589,7 +622,7 @@ class LifePlanMixin:
                 for goal in longs:
                     if goal.get("id") == oid:
                         if _g("text"):
-                            goal["text"] = _compact_text(_g("text"), 220)
+                            goal["text"] = _single_matter_text(_g("text"), LIFE_GOAL_TEXT_LIMIT) or goal.get("text", "")
                         if _g("motivation"):
                             goal["motivation"] = _compact_text(_g("motivation"), 220)
                         if _g("dimension", "category", "domain"):
@@ -1019,6 +1052,11 @@ class LifePlanMixin:
             "A generated photo or a planned event does not prove completion. Do not mark goals achieved from a photo alone. "
             "Honor explicit topic closures and unexpired pauses; never reopen the same subject with synonyms. "
             "Ordinary independent daily activities are enough; do not manufacture dramatic history, fixed NPCs or chores waiting for the user.\n"
+            "Each goal and each today event is ONE matter with at most one concrete object, in one short sentence. "
+            "Never write rule lists, routines or care checklists such as '汤照温、蛋照卧两颗、葡萄照剥'; "
+            "daily care of small items (food, fruit, candy, buttons, tea, laundry) is not a goal and must not recur as a today event on consecutive days. "
+            "Things that only appear in the character's own unanswered photo shares are not evidence of a habit or of anything having happened. "
+            "Objects listed as 近期反复出现或用户已收口 in the shared-photo materials must not appear in today_events.\n"
             "Goal limits count ACTIVE goals only. Archived goals are historical boundaries, not daily seeds; do not revive them or reuse their ids. "
             "If there are no active long or mid goals, add at least one concrete independent pursuit compatible with the character.\n"
             f"Allowed place_key values: {place_keys}."
@@ -1539,12 +1577,17 @@ class LifePlanMixin:
         if today.get("date") != self._life_today_date(session_id, current):
             return ""
         hint = self._life_time_hint_for_dt(current)
+        from .photo_sharing import blocked_objects, text_hits_blocked
+        blocked = blocked_objects(self._get_session_state(session_id))
         planned = [
             item for item in today.get("events") or []
             if isinstance(item, dict) and item.get("status") == "planned"
+            and not text_hits_blocked(str(item.get("text") or ""), blocked)
         ]
         candidates = [item for item in planned if item.get("time_hint") == hint] or planned
         texture = str(today.get("texture") or "").strip()
+        if texture and text_hits_blocked(texture, blocked):
+            texture = ""
         if not candidates and (not texture or self._life_text_has_purpose_words(texture)):
             return ""
         lines = [
@@ -1575,6 +1618,32 @@ class LifePlanMixin:
             "或按当前动线/天气自然发散；不要逐条播报，不要写成进度汇报。"
         )
         return "\n".join(lines)
+
+    def _close_life_events_for_topic(self, session_id: str, needle: str) -> int:
+        """用户说某件事结束了（吃完了/别再提），当天还没发生的相关事件直接跳过，不等下一次 dream。"""
+        from .photo_sharing import object_in_text
+        if not needle or not self._life_plan_enabled(session_id):
+            return 0
+        row = self._load_life_plan_row(session_id)
+        if not row:
+            return 0
+        payload = copy.deepcopy(row.get("payload") or {})
+        today = payload.get("today") or {}
+        closed = 0
+        for event in today.get("events") or []:
+            if not isinstance(event, dict) or event.get("status") != "planned":
+                continue
+            if object_in_text(needle, " ".join(str(event.get(k) or "") for k in ("text", "side_note"))):
+                event["status"] = "skipped"
+                closed += 1
+        slots = today.get("texture_slots") if isinstance(today.get("texture_slots"), dict) else {}
+        for period, line in list(slots.items()):
+            if object_in_text(needle, str(line or "")):
+                slots.pop(period, None)
+                closed += 1
+        if closed:
+            self._save_life_plan_payload(session_id, self._life_plan_character_key(session_id), payload)
+        return closed
 
     def _life_photo_source_ref(self, session_id: str, date: str, event_id: str) -> str:
         if str(event_id).startswith("le_"):

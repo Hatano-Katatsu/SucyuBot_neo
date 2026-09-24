@@ -125,6 +125,9 @@ memory:
   post_chat_push_delay_max_minutes: "10"
   post_chat_push_daily_limit: "3"
   post_chat_push_cooldown_minutes: "60"
+  push_active_conversation_minutes: "120"
+  push_unanswered_backoff_after: "3"
+  push_unanswered_backoff_hours: "4"
   short_context_reset_gap_hours: "2"
 
 role_defaults:

@@ -611,6 +611,7 @@ class WebUICharacterTestCase(ServiceFixtureMixin, unittest.TestCase):
                 skip_active_check=False,
                 character_lock_held=False,
                 fail_fast=False,
+                push_source="scheduled",
             ):
                 active_state = svc._get_session_state(session_id)
                 observed["character"] = session_schema.get_character_value(active_state, "custom_character", "")
@@ -618,6 +619,7 @@ class WebUICharacterTestCase(ServiceFixtureMixin, unittest.TestCase):
                 observed["skip_active_check"] = skip_active_check
                 observed["character_lock_held"] = character_lock_held
                 observed["fail_fast"] = fail_fast
+                observed["push_source"] = push_source
                 svc._record_sent_photo(
                     session_id,
                     "B push scene",
@@ -653,6 +655,7 @@ class WebUICharacterTestCase(ServiceFixtureMixin, unittest.TestCase):
                 "skip_active_check": True,
                 "character_lock_held": True,
                 "fail_fast": True,
+                "push_source": "manual",
             })
 
             after = svc._get_session_state(sid)
@@ -804,6 +807,7 @@ class WebUICharacterTestCase(ServiceFixtureMixin, unittest.TestCase):
                 skip_active_check=False,
                 character_lock_held=False,
                 fail_fast=False,
+                push_source="scheduled",
             ):
                 await enter("push")
                 svc._record_sent_photo(
@@ -1160,11 +1164,13 @@ class WebUICharacterTestCase(ServiceFixtureMixin, unittest.TestCase):
                 skip_active_check=False,
                 character_lock_held=False,
                 fail_fast=False,
+                push_source="scheduled",
             ):
                 active = svc._get_session_state(session_id)
                 observed["character"] = session_schema.get_character_value(active, "custom_character", "")
                 observed["lock_held"] = character_lock_held
                 observed["fail_fast"] = fail_fast
+                observed["push_source"] = push_source
                 return True
 
             keepalive = asyncio.create_task(asyncio.sleep(60))
@@ -1188,7 +1194,7 @@ class WebUICharacterTestCase(ServiceFixtureMixin, unittest.TestCase):
                     pass
             self.assertTrue(data["ok"])
             self.assertTrue(data["triggered"])
-            self.assertEqual(observed, {"character": "", "lock_held": True, "fail_fast": True})
+            self.assertEqual(observed, {"character": "", "lock_held": True, "fail_fast": True, "push_source": "manual"})
             after = svc._get_session_state(sid)
             self.assertEqual(session_schema.get_character_value(after, "custom_character", ""), "角色A")
             self.assertEqual(session_schema.get_character_value(after, "custom_scheduled_persona", ""), "A 人格")

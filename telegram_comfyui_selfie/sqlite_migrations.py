@@ -350,6 +350,11 @@ def _migration_v10_world_imports(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_import_session ON import_drafts(session_id)")
 
 
+def _migration_v11_chat_message_origin(conn: sqlite3.Connection) -> None:
+    """聊天记录来源：push 表示角色主动推送的文案，dream/记忆/生活线不把它当成已发生的证据。"""
+    _add_column_if_missing(conn, "chat_messages", "origin", "origin TEXT NOT NULL DEFAULT ''")
+
+
 SCHEMA_MIGRATIONS: tuple[Migration, ...] = (
     (1, "base_schema", _migration_v1_base_schema),
     (2, "character_memories", _migration_v2_character_memories),
@@ -361,6 +366,7 @@ SCHEMA_MIGRATIONS: tuple[Migration, ...] = (
     (8, "encounters", _migration_v8_encounters),
     (9, "llm_cache_observability", _migration_v9_llm_cache_observability),
     (10, "world_imports", _migration_v10_world_imports),
+    (11, "chat_message_origin", _migration_v11_chat_message_origin),
 )
 LATEST_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
 
@@ -461,6 +467,8 @@ def _validate_schema(conn: sqlite3.Connection, version: int) -> None:
         }.items():
             if expected - _table_columns(conn, table):
                 missing.append(table)
+    if version >= 11 and "origin" not in _table_columns(conn, "chat_messages"):
+        missing.append("chat_messages:[origin]")
     if missing:
         raise SchemaMigrationError("SQLite schema 校验失败：" + "; ".join(missing))
 

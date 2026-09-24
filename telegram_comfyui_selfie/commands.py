@@ -1645,10 +1645,11 @@ class CommandHandlersMixin:
                 now,
                 mode_override=mode,
                 skip_active_check=True,
+                push_source="manual",
             )
         else:
             self._spawn_background(
-                self._sched_fire(session_id, now, mode_override=mode, skip_active_check=True),
+                self._sched_fire(session_id, now, mode_override=mode, skip_active_check=True, push_source="manual"),
                 name=f"manual-push:{session_id}:{mode}",
                 session_id=session_id,
                 character_key=self._context_character_key(session_id),

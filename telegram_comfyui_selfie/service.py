@@ -677,8 +677,10 @@ class TelegramComfyUIService(
         )
         view = str(photo.get("view") or "").strip().lower()
         view_label = TelegramComfyUIService._PHOTO_VIEW_LABELS.get(view, "")
-        from .photo_sharing import photo_scene_summary
-        summary = photo_scene_summary(photo)
+        from .photo_sharing import PHOTO_RECORD_SCENE_LIMIT, photo_scene_summary
+        # 实际场景描述只取开头（按句截断）：完整英文画面通常 800-1100 字，几条就会压过真实对话，
+        # 而且画面里的物件会被聊天模型反复拿来用。规划器从 sent_photos_history 读完整场景。
+        summary = photo_scene_summary(photo, limit=PHOTO_RECORD_SCENE_LIMIT)
         details = []
         if view_label:
             details.append(view_label)

@@ -11717,12 +11717,13 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
 
             self.assertTrue(ok)
             history = session_schema.get_chat_history(svc._get_session_state(sid))
-            self.assertEqual(history[-1], {"role": "assistant", "content": "午后翻了翻旧书~"})
+            self.assertEqual(history[-1], {"role": "assistant", "content": "午后翻了翻旧书~", "origin": "push"})
             self.assertTrue(history[-2]["content"].startswith("照片记录："))
             self.assertIn("窗边自拍", history[-2]["content"])
             rows = svc.app_store.list_messages(sid, svc._context_character_key(sid))
             self.assertEqual(rows[-1]["role"], "assistant")
             self.assertEqual(rows[-1]["content"], "午后翻了翻旧书~")
+            self.assertEqual(rows[-1]["origin"], "push")
 
         asyncio.run(run())
 

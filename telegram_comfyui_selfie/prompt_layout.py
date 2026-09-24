@@ -1,6 +1,7 @@
 """规划提示词的纯组装函数；只消除已在系统事实中逐字存在的重复内容。"""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 
@@ -27,6 +28,27 @@ PHOTO_HISTORY_RULES = (
     "照片记录：历史里以「照片记录」开头的 system 行是你之前发给用户的照片。"
     "用户提到“刚才那张/照片/图/画面”时据此承接，不要主动复述记录内容。"
 )
+
+
+# 角色历史提要里给编剧看的导演指令段（旧版提示词生成过）；聊天模型会把其中的"可用钩子"当台词复用。
+_DIRECTIVE_HEADING_RE = re.compile(
+    r"^[ \t]*(?:#{1,6}[ \t]*|\*\*[ \t]*|【)?[^\n]{0,8}(?:新一天演绎提示|演绎提示|演绎方向|可用钩子|扮演建议)[^\n]*$",
+    re.M,
+)
+_ANY_HEADING_RE = re.compile(r"^[ \t]*(?:#{1,6}[ \t]+\S|\*\*[^*\n]+\*\*[ \t]*$|【[^】\n]+】[ \t]*$)", re.M)
+
+
+def strip_directive_sections(summary: str) -> str:
+    """删去提要里的「新一天演绎提示/可用钩子」整段（到下一个标题或结尾），其余原样保留。"""
+    text = str(summary or "")
+    while True:
+        match = _DIRECTIVE_HEADING_RE.search(text)
+        if not match:
+            break
+        following = _ANY_HEADING_RE.search(text, match.end())
+        end = following.start() if following else len(text)
+        text = text[:match.start()] + text[end:]
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 def build_image_planner_messages(

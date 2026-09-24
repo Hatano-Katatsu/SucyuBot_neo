@@ -84,6 +84,7 @@ telegram_comfyui_selfie/
 
 - `state.json` 已弃用；旧数据仅在 SQLite 为空时迁移并备份。
 - `app_store.py` 管理 session、城市目录、聊天、checkpoint、日记、上下文元数据、生活线、Web 凭据、模型 profile 和用量。
+- `chat_messages.origin`（schema v11）标记消息来源：`push` 是角色主动推送的文案。内存历史同样带 `origin` 键；LLM 出口 `_strip_internal_message_fields` 统一去掉 `origin` 与下划线字段，不下发给模型端点。
 - `session_schema.py` 是会话字段单一来源。当前仍处于盒子结构与少量旧扁平键双写的兼容期，删除兼容键前必须清点所有读写点并补迁移测试。
 - 模型配置统一走全局/用户 profile；chat、fast、vision 分别选择 profile。全局视觉 profile 留空时跳过图片理解；用户视觉 profile 空值表示跟随全局，保留值 `__disabled__` 表示只为该用户明确关闭。
 - thinking 优先级：用户级（`chat_thinking`/`fast_thinking`/`vision_thinking`）> 全局配置默认（`chat_thinking_enabled`/`fast_thinking_enabled`/`vision_thinking_enabled`）> 模型 profile 的 `thinking_effort` > profile 的 `disable_thinking`。用户/全局字段兼容空值、旧 `true/false` 开关和 `none/minimal/low/medium/high/xhigh/max` effort；管理员可在全局模型 Profile 表单配置每个模型的默认 effort。`thinking_control=param/param_always` 时开关必须通过 `thinking.type=enabled/disabled` 单独下发，仅在思考开启时附带非 `none` 的 `reasoning_effort`；`model_name` 协议仍可原样下发 OpenAI 原生 `reasoning_effort=none`。结构化任务显式关闭 thinking 时同时清除 effort。Kimi K2.7 Code 强制思考，OpenCode Go 拒绝 `none`、接受其他兼容 effort；Kimi K3 原生支持 `low/high/max`。兼容端点可能接受但不执行参数，实际能力以模型测试返回的思考长度为准。`thinking_fixed` 仅是 profile 默认标记，不再硬锁定用户设置。API 密钥对前端始终掩码，保存空值或 `********` 时保留旧值。
@@ -106,23 +107,26 @@ telegram_comfyui_selfie/
 - 稳定前缀（system_static、stable_front）必须不含会话级插值（用户性别、空间关系、intimate 预判等），这些值统一放动态尾部；location-extract 等 prompt 的地点枚举从 `PLACE_TYPES` 运行时推导，不得硬编码两遍。
 - chat system_static（`CHAT_SYSTEM_STATIC_RULES`）只保留回复格式默认、语言习惯、工具一句话和照片记录说明，目标 ≤ 700 字；工具「何时调用」以 tools schema 的 description 为单一来源，不在 system 里再写一份。回复格式以纯台词/一两句短消息为主（像真人发消息），动作神态描写只在有实质动作时写一处，避免四段模板；语言习惯条款压 AI 腔：不浮夸比喻/感叹式开场、不固定开场白、附和说完就停、结尾不每条留话头、问事先说核心再展开、神态小动作词不机械复用。
 - 对话推进规则与事实来源优先级（`CHAT_FOCUS_RULES`）是关于如何取舍背景的元指令，固定放在动态尾部末段、紧贴本轮 user，含顺着用户话题不主动拐题约束；性爱语言规则（`CHAT_INTIMATE_LANGUAGE_RULES`）只在裸体状态或本轮/最近两轮命中 `INTIMATE_SCENE_RE` 时注入尾部；语言理解规则只对 purity ≥ 5 的角色注入低频对话控制层；衣橱清单只在命中 `CLOSET_TRIGGER_RE` 或用户明确要图时注入尾部。发图频率/发图提醒不写进对话 prompt，节奏由 `_judge_image_moment` 单独判断（`selfie_frequency=关闭` 仍写一句硬约束）。
+- `_recent_object_repeat_reminder` 以推送 photo_brief 的 `mentioned_objects`/`main_subject` 和用户收口记录为词表：最近 `RECENT_REPLY_CLICHE_WINDOW` 条 assistant 消息（含推送文案）里出现 ≥2 次且用户没提的物件、以及用户已收口的物件，在动态尾部点名不再提；用户本轮主动提到的物件不提醒。
 - `_recent_reply_cliche_reminder` 统计当前短期场景内最近 `RECENT_REPLY_CLICHE_WINDOW` 条 assistant 回复中 `RECENT_REPLY_CLICHE_TERMS` 的出现次数，达 `RECENT_REPLY_CLICHE_MIN_HITS` 次时在动态尾部点名避让（位于对话推进规则之前），打破逐字历史导致的自我腔调模仿；切场景后重新计数，无命中不注入。
-- 背景层不得放导演指令：角色历史提要只写「关系/剧情惯性」「角色心理与心情界定」「未解事件」三段，不生成「新一天演绎提示/可用钩子」；生活底色按 `texture_slots` 只注入当前时段一条 ≤ 20 字的事实句；聊天动态尾部不带生图规划器材料（自然光硬规则、场景约束/推荐视角）。
+- 背景层不得放导演指令：角色历史提要只写「关系/剧情惯性」「角色心理与心情界定」「未解事件」三段，不生成「新一天演绎提示/可用钩子」；「未解事件」只收用户参与的约定、问题和主线转折（最多 4 条），不收角色自己的家务琐事、照顾清单和用户没接的反复提起；旧提要里残留的导演段由 `prompt_layout.strip_directive_sections` 在聊天读取、提要再生成输入和生活线材料中统一剥离；生活底色按 `texture_slots` 只注入当前时段一条 ≤ 20 字的事实句；聊天动态尾部不带生图规划器材料（自然光硬规则、场景约束/推荐视角）。
 - 长期记忆分两层：稳定层 = 用户画像（按分号拆句去重成块）+ 按重要度取 `long_memory_stable_limit`（默认 6）条其它记忆，按 id 固定顺序、不带 kind/重要度/#tag；动态尾部按 `long_memory_topic_limit`（默认 3）条与本轮输入/最近两轮字面重合的记忆。非画像记忆单条 ≤ 150 字、一条一个事实；用户画像 ≤ 600 字。checkpoint 去重参考用 `_long_term_memory_full_reference()` 完整清单。
 - checkpoint 摘要 system/user 模板为模块级常量，chat/image 两分支共用同一文本仅 purpose 不同。
 - 短期注意规则（切场景后提醒模型不要续旧上下文）最多驻留 `SHORT_CONTEXT_NOTICE_MAX_TURNS`（2）轮角色回复，回复入库时由 `_expire_short_context_notice` 清除，不在稳定前缀永久驻留。
 - `_chat_prompt_history()` 使用 checkpoint 之后的全量历史；裁剪后第一条必须为 `user`。任何折叠路径（普通 checkpoint、推送前 `_checkpoint_context_before_push`）都只按 `context_window_message_limit` 超限才折、折完保留 `checkpoint_keep_message_limit` 条；推送前不得把窗口掏到只剩最后一轮。半稳定槽/世界条件/动态尾部变化只记录签名，不 `force` checkpoint。
-- 历史里的系统记录进 prompt 时压成一行（`_compact_system_history_message`）：照片直接复用实际生图场景，原生使用 scene 的自然语言 tag，AnimaFlow 合并去重 tag/tags 与 nltag（兼容 nl_tag/nl_tags 和只有 tag 的工作流），不额外生成中文摘要。没有实际 nltag 的旧记录回退 scene；不能仅因英文而丢弃画面。衣橱 `state_json` 渲染为「衣橱记录：现在穿 …」且相邻记录只留最后一条，原始 `state_json` 仍供 checkpoint 同步解析。照片记录为「照片记录：实际场景（视角；意图）｜配文」，推送文案另以 `assistant` 消息入历史。
+- 历史里的系统记录进 prompt 时压成一行（`_compact_system_history_message`）：照片直接复用实际生图场景，原生使用 scene 的自然语言 tag，AnimaFlow 合并去重 tag/tags 与 nltag（兼容 nl_tag/nl_tags 和只有 tag 的工作流），不额外生成中文摘要。没有实际 nltag 的旧记录回退 scene；不能仅因英文而丢弃画面。衣橱 `state_json` 渲染为「衣橱记录：现在穿 …」且相邻记录只留最后一条，原始 `state_json` 仍供 checkpoint 同步解析。照片记录为「照片记录：实际场景（视角；意图）｜配文」，实际场景按句截到 `PHOTO_RECORD_SCENE_LIMIT`（200 字），写入与渲染同一规则、同一条记录每次渲染结果相同；完整场景留在 `sent_photos_history` 给规划器。推送文案另以 `origin=push` 的 `assistant` 消息入历史。
 - Telegram 输入增强只保留「【引用内容】」「【图片附件】/【图片描述】」分段，当前输入不加「【用户当前输入】」标题，与历史格式一致（历史入库仍兼容剥离旧标题）。
 - checkpoint 按最旧完整轮次和实际字符预算正序分页；超长单轮分块全部成功后才推进其消息 ID。所有入口共享 `session_id + character` 锁，SQLite 提交使用版本 CAS 且边界只允许单调前进。
-- 照片记录是一行中文的历史 `system` 消息。dream 与长期记忆提取只消费真实 `user/assistant` 对话。
-- `scripts/context_quality_metrics.py` 从现有日志离线统计逐字历史量、背景/对话字数比、中段 system 记录、相邻回复 4-gram 重复率、四段模板率和折叠次数，改动上下文结构前后各跑一次做对比。
+- 照片记录是一行的历史 `system` 消息。dream 与长期记忆提取只消费真实 `user/assistant` 对话。
+- 推送文案不是已发生的事实：`_format_store_messages`（dream 日记、checkpoint、记忆提取、角色历史提要的共同来源）把连续的 `origin=push` 消息折叠——用户随后回复时只保留最后一条及其照片记录，其余合并成一句备注；没人回应的整段只留「主动发了 N 条分享，用户没有回应」备注。生活线材料与推送话题决策的「最近真实对话」同样排除推送文案（旧数据按已发推送配文比对）。
+- chat-final/retry/recovery 的正文若整段是 JSON 对象或对象数组（工具参数回显），按空回复走重试，最终仍是 JSON 时丢弃，不发给用户。
+- `scripts/context_quality_metrics.py --since/--until` 从现有日志（含分片）离线统计逐字历史量、聊天 token 与缓存、背景/对话字数比、中段 system 记录、相邻回复 4-gram 重复率、四段模板率、折叠次数，以及单会话最高频物件占比、推送回复率、连续未回复推送占比、dialogue 引导自引率和推送跳过原因，改动上下文或推送策略前后各跑一次做对比。
 - `/新场景`、`/上下文重置` 先提炼旧窗口，再清空模型侧上下文；SQLite 原始聊天保留给 dream。切场景同时清理裸体与衣物部件状态。
 - OpenAI 兼容端点返回在文本中的 DSML 工具调用时，要转换为内部工具调用并清理原始标记。
 
 ## 记忆与角色
 
-- 长期记忆按 `session_id + character` 隔离；保存前先截断再按标准化文本去重。
+- 长期记忆按 `session_id + character` 隔离；保存前先截断再按标准化文本去重；非 manual/画像记忆若较短一条几乎完整包含在较长一条里（`memory_near_duplicate`，数字须一致）则并入旧条目并保留较长版本，只差日期/数字或措辞不同的事实不合并。
 - checkpoint 负责近期连续性，角色历史负责宏观关系阶段，长期记忆负责稳定事实、偏好、边界、纠正和未完事件，不要互相重复承担职责。
 - 角色历史提要以软目标字数引导精炼，排除流水账、重复事实和不改变长期走向的细节，但不得为满足目标而牺牲关系阶段、未解事件、心理边界与后续演绎方向。另设宽松硬字符上限作为模型失控兜底；超限先进行价值压缩，最终机械截断必须兼顾开头关系背景和末尾扮演提示，并优先落在自然文本边界。
 - 手动记忆不可被自动整理删除。自动提取可通过配置关闭，但角色历史总结与 dream 仍可独立工作。
@@ -187,7 +191,10 @@ telegram_comfyui_selfie/
 - 网络话题扩展的兴趣点、query 和整理结果都必须避开上一轮搜索、旧话题池与最近实际推送；同义改写按重复处理，最近已用条目不得作为历史话题保留。
 - 网络话题列表整理属于结构化任务，必须关闭 thinking 并约束短 guide；首次拿到响应但 JSON 语法/根结构无效时使用独立 tag 低温重生成一次，请求失败不额外重试，第二次仍失败才从搜索摘要确定性兜底。不得为此放宽全局 JSON 保守修复边界。
 - 聊天与推送侧 Tavily 搜索统一使用 `search_depth=basic`、`max_results=10`、`include_answer=advanced`；模型必须按用途显式选择 `general/news/finance` topic。
-- 推送话题日志 `recent_push_topics` 跨 `/新场景` 保留（`reset_preserved=True`），切角色才清；专门堵 `/新场景` 后 `sent_photos_history` 被 `since=reset_time` 过滤导致避重失效的缺口。每条记录 ts/caption/scene/topic 签名/direction/photo_brief/message_id，保留最多 32 条且不超过 7 天；`_pushes_since_last_user_message` 据此统计用户上次发言后的推送间隔，间隔超过 1-2 次后 dialogue 方向应大幅减少。
+- 推送话题日志 `recent_push_topics` 跨 `/新场景` 保留（`reset_preserved=True`），切角色才清；专门堵 `/新场景` 后 `sent_photos_history` 被 `since=reset_time` 过滤导致避重失效的缺口。每条记录 ts/caption/scene/topic 签名/direction/photo_brief/message_id/push_source，保留最多 32 条且不超过 7 天；`_pushes_since_last_user_message` 据此统计用户上次发言后的推送间隔，间隔超过 1-2 次后 dialogue 方向应大幅减少；代码层在用户上次发言后已推 ≥2 次或历史里没有用户发言时强制改为 independent 并丢弃 dialogue 引导。`push_source`（`scheduled|followup|manual`）由 `_sched_fire` 传入，手动推送入口（`/测试推送`、WebUI 手动推送）与续场推送各自显式标记。
+- 物件冷却与用户收口（`photo_sharing`）：72 小时内推送里出现 ≥2 次、用户最近没提的物件进入冷却；用户说「X 吃完了/用完了/扔了」（7 天）或「X 又是/又提/又在说……」（3 天）会记录收口并立即把当天生活线中含 X 的计划事件标为 skipped。冷却与收口物件合称 `blocked_objects`：话题决策丢弃含它们的引导，生活线推送候选与话题材料跳过相关事件，`photo_repeat_reason` 拒绝画面/配文含冷却物件的候选并触发一次重规划，照片历史材料里明确列出。photo_brief 的 `mentioned_objects` 最多 3 个中文短名词。物件词表只收实体短名：`main_subject` 经 `subject_object` 限 2-4 字，4 字以上含方位/结构虚词的场景短语（`餐桌上的早餐`、`雨后阳台`）与 `mentioned_objects` 里的同类短语都不进物件池，避免靠末两字匹配（`早餐`、`阳台`）挡住正常话题；收口 needle 由 `_closure_object` 剥掉尾部语气词，「又来X」不构成收口信号。
+- 推送节奏：普通推送（不含续场、手动和带临时引导的晚安）在用户 `push_active_conversation_minutes`（默认 120）分钟内发过言时跳过，不插播独立话题；用户上次发言后连续 `push_unanswered_backoff_after`（默认 3）条未回复时普通推送间隔至少 `push_unanswered_backoff_hours`（默认 4）小时，6 条后翻倍，9 条后只保留早安，用户一回复归零；`unanswered_push_count` 只统计自动推送（`push_source=scheduled`），手动与续场推送不计入；此期间 `waiting` 动机（留给你/等你回来/别空手等）的候选被拒。两类跳过都以 `PhotoContentSkipped(code=conversation_active|unanswered_backoff)` 消耗本窗口、不进入故障退避。
+- 生活线中期目标、进展与当日事件一条只写一件事（`_single_matter_text`：取第一句，顿号并列三项以上只留第一项，目标 ≤80、事件 ≤60 字），读取旧数据时同样规范化；角色自己没人回应的推送不算习惯证据，日常照顾小物件不能写成惯例或连日重复的事件。
 - 推送 caption 优先展现角色自己的生活片段、看到想到的事或感兴趣的话题，避免写成对用户的询问式开场或催促回复；冷启动（用户长时间无互动）时非 dialogue 方向强制不带问句主旨。
 - 主动推送 caption 必须以单段单行发送；即使模型返回多行，也要在发送前归一化为空格分隔的单行。
 - 推送话题 guide 与 caption 都按「一个具体细节 + 一个态度/反应」的单点短消息约束：guide 一条一个切入点、≤40 字，禁止采访提纲式并列子问题和「是A还是B」追问；caption 通常一句、最多两句、一般 ≤60 字，禁止动作流水账和天气收尾凑句。guide 只作话题锚点，caption 不沿用其句式与长度。

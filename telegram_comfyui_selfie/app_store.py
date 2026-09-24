@@ -257,12 +257,13 @@ class AppStateStore(ImportStoreMixin):
                 content = (msg.get("content") or "").strip()
                 if not role or not content:
                     continue
+                origin = str(msg.get("origin") or "").strip()[:32]
                 cur = conn.execute(
                     """
-                    INSERT INTO chat_messages(session_id, user_id, character_key, role, content, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    INSERT INTO chat_messages(session_id, user_id, character_key, role, content, created_at, origin)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (session_id, user_id, character_key or "", role, content, now),
+                    (session_id, user_id, character_key or "", role, content, now, origin),
                 )
                 ids.append(int(cur.lastrowid))
             conn.commit()
