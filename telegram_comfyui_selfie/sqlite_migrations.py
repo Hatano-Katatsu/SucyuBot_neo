@@ -355,6 +355,21 @@ def _migration_v11_chat_message_origin(conn: sqlite3.Connection) -> None:
     _add_column_if_missing(conn, "chat_messages", "origin", "origin TEXT NOT NULL DEFAULT ''")
 
 
+def _migration_v12_user_model_channels(conn: sqlite3.Connection) -> None:
+    """用户级渠道：让用户为自己使用的渠道配置私有 API Key（BYOK），不碰全局密钥。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS user_model_channels (
+            user_id TEXT NOT NULL,
+            channel_id TEXT NOT NULL,
+            data TEXT NOT NULL,
+            updated_at REAL NOT NULL,
+            PRIMARY KEY(user_id, channel_id)
+        )
+        """
+    )
+
+
 SCHEMA_MIGRATIONS: tuple[Migration, ...] = (
     (1, "base_schema", _migration_v1_base_schema),
     (2, "character_memories", _migration_v2_character_memories),
@@ -367,6 +382,7 @@ SCHEMA_MIGRATIONS: tuple[Migration, ...] = (
     (9, "llm_cache_observability", _migration_v9_llm_cache_observability),
     (10, "world_imports", _migration_v10_world_imports),
     (11, "chat_message_origin", _migration_v11_chat_message_origin),
+    (12, "user_model_channels", _migration_v12_user_model_channels),
 )
 LATEST_SCHEMA_VERSION = SCHEMA_MIGRATIONS[-1][0]
 
@@ -469,6 +485,10 @@ def _validate_schema(conn: sqlite3.Connection, version: int) -> None:
                 missing.append(table)
     if version >= 11 and "origin" not in _table_columns(conn, "chat_messages"):
         missing.append("chat_messages:[origin]")
+    if version >= 12:
+        expected_v12 = {"user_id", "channel_id", "data", "updated_at"}
+        if expected_v12 - _table_columns(conn, "user_model_channels"):
+            missing.append("user_model_channels")
     if missing:
         raise SchemaMigrationError("SQLite schema 校验失败：" + "; ".join(missing))
 

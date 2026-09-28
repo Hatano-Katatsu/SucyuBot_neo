@@ -88,12 +88,16 @@ from .webui_models import (
     YAML_ONLY_CONFIG_KEYS,
     api_animaflow_discover,
     api_config,
+    api_delete_model_channel,
     api_delete_model_profile,
     api_model_profiles,
     api_save_config,
+    api_save_model_channel,
     api_save_model_profile,
     api_update_model_settings,
     cast_config_value,
+    mask_model_channel,
+    mask_model_channels,
     mask_model_profile,
     mask_model_profiles,
     masked_config,
@@ -217,6 +221,9 @@ def create_web_app(service) -> web.Application:
     app.router.add_post("/api/models/{profile_id}", api_save_model_profile)
     app.router.add_delete("/api/models/{profile_id}", api_delete_model_profile)
     app.router.add_patch("/api/models/settings", api_update_model_settings)
+    # 渠道（端点 + 密钥）单独成资源，避免与 /api/models/{profile_id} 的路径歧义。
+    app.router.add_post("/api/model-channels/{channel_id:[^/]+}", api_save_model_channel)
+    app.router.add_delete("/api/model-channels/{channel_id:[^/]+}", api_delete_model_channel)
     app.router.add_get("/api/prompt-slots/{session_id:.+}", api_prompt_slots)
     app.router.add_post("/api/world/{session_id:.+}/places/refresh", api_world_refresh_places)
     app.router.add_put("/api/world/{session_id:.+}/character-interaction", api_world_character_interaction_update)

@@ -2620,8 +2620,10 @@ async def _post_animaflow(
     generate_path = str((meta.get("endpoints") or {}).get("generate") or "/anima/generate")
     try:
         _remember_generated_nltag(service, session_id, _payload_nltag(payload))
-        if hasattr(service, "_ulog") and isinstance(slots, PromptSlots):
-            service._ulog(
+        payload_log = getattr(service, "_ulog_payload", None)
+        if payload_log and isinstance(slots, PromptSlots):
+            # 生成 payload 原文只进 payload 日志（保留期默认 30 天）。
+            payload_log(
                 session_id,
                 "ANIMAFLOW_PAYLOAD",
                 f"seed={seed} workflow={workflow} payload={json.dumps(payload, ensure_ascii=False)}",
@@ -2820,16 +2822,23 @@ async def do_generate_locked(
     seed = random.randint(0, 2**63 - 1)
     if session_id and hasattr(service, "_ulog"):
         slots = getattr(service, "_last_prompt_slots", None)
-        if isinstance(slots, PromptSlots):
-            service._ulog(
+        slot_dump = slots.compact() if isinstance(slots, PromptSlots) else ""
+        payload_log = getattr(service, "_ulog_payload", None)
+        if payload_log:
+            # 完整 prompt / 槽位明细属于 payload 日志（保留期默认 30 天），
+            # 持久活动日志只留便于定位的一行摘要。
+            if slot_dump:
+                payload_log(session_id, "PROMPT_SLOTS", f"seed={seed} {slot_dump}")
+            payload_log(
                 session_id,
-                "PROMPT_SLOTS",
-                f"seed={seed} {slots.compact()}",
+                "PROMPT",
+                f"seed={seed} scene={scene_desc} positive={positive} negative={negative}",
             )
         service._ulog(
             session_id,
             "PROMPT",
-            f"seed={seed} scene={scene_desc} positive={positive} negative={negative}",
+            f"seed={seed} scene={scene_desc[:120]} slots={slot_dump[:120]} "
+            f"positive={len(positive)}字 negative={len(negative)}字",
         )
     if animaflow_enabled(service.config):
         return await _do_generate_animaflow(service, scene_desc, session_id, seed, orientation=orientation)

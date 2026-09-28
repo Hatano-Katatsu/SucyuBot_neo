@@ -74,12 +74,25 @@ class CacheUsageTestCase(ServiceFixtureMixin, unittest.TestCase):
                  patch("telegram_comfyui_selfie.llm_runtime.asyncio.sleep", AsyncMock()):
                 result = await svc._call_llm_messages(messages, purpose="chat", tag="retry-test", session_id="telegram:123")
             self.assertEqual(result, output)
-            metrics = [json.loads(text) for tag, text in logs if tag == "LLM_METRICS"]
-            self.assertEqual([m["attempt"] for m in metrics], [1, 2])
-            self.assertEqual([m["status"] for m in metrics], [500, 200])
+            # INFO 活动日志只写一行紧凑摘要（key=value），完整指纹走 payload 日志。
+            def parse_compact(text: str) -> dict[str, str]:
+                return dict(part.split("=", 1) for part in text.split() if "=" in part)
+
+            metrics = [parse_compact(text) for tag, text in logs if tag == "LLM_METRICS"]
+            self.assertEqual([m["attempt"] for m in metrics], ["1", "2"])
+            self.assertEqual([m["status"] for m in metrics], ["500", "200"])
             self.assertEqual(metrics[0]["request_id"], metrics[1]["request_id"])
             self.assertNotIn("PRIVATE_PROMPT", json.dumps(metrics))
             self.assertNotIn("PRIVATE_KEY", json.dumps(metrics))
+            payload_lines = [
+                json.loads(line)
+                for line in svc._payload_log_path().read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            payload_metrics = [item["body"] for item in payload_lines if item.get("tag") == "LLM_METRICS"]
+            self.assertEqual(len(payload_metrics), 2)
+            self.assertNotIn("PRIVATE_PROMPT", " ".join(payload_metrics))
+            self.assertNotIn("PRIVATE_KEY", " ".join(payload_metrics))
             rows = svc.app_store.aggregate_llm_usage()
             self.assertEqual(rows[0]["requests"], 1)
             self.assertEqual(rows[0]["cache_unknown_requests"], 1)

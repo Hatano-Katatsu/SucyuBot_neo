@@ -14,7 +14,8 @@ CONFIG_GROUPS: dict[str, list[str]] = {
         "web_enabled", "web_host", "web_port", "web_public_host", "web_admin_username", "web_admin_password",
     ],
     "storage": [
-        "long_memory_db_path", "user_log_enabled", "user_log_dir",
+        "long_memory_db_path", "user_log_enabled", "user_log_dir", "user_log_body_chars",
+        "debug_log_retention_days",
     ],
     "comfyui": [
         "comfyui_url", "comfyui_workflow_file", "image_backend", "animaflow_enabled", "animaflow_workflow", "width", "height",
@@ -24,7 +25,8 @@ CONFIG_GROUPS: dict[str, list[str]] = {
         "comfyui_local_socket_port",
     ],
     "models": [
-        "default_chat_model_profile", "default_fast_model_profile", "default_vision_model_profile", "global_model_profiles",
+        "default_chat_model_profile", "default_fast_model_profile", "default_vision_model_profile",
+        "model_channels", "global_model_profiles",
         "llm_sampling_params_enabled",
         "chat_thinking_enabled", "fast_thinking_enabled", "vision_thinking_enabled",
         "llm_temperature_scene", "llm_temperature_translate", "llm_temperature_classify",

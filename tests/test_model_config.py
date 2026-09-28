@@ -146,9 +146,21 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
 
         profiles = DEFAULT_CONFIG["global_model_profiles"]
         ids = set(profiles.keys())
-        self.assertEqual(ids, {"deepseek-pro", "deepseek-flash", "glm"})
+        self.assertEqual(
+            ids,
+            {
+                "deepseek-v4.1-flash", "glm-5.2", "glm-5.3-flash", "kimi-k2.7-code",
+                "mimo-v2.6-pro", "mimo-v2.6-flash", "deepseek-v4-pro", "deepseek-v4-flash",
+            },
+        )
+        channels = DEFAULT_CONFIG["model_channels"]
         for pid, profile in profiles.items():
-            self.assertTrue(profile.get("thinking_fixed"), f"{pid} 应声明 thinking_fixed")
+            # 端点与密钥只存在于渠道，profile 不再保存副本。
+            self.assertIn(profile.get("channel"), channels, f"{pid} 应声明有效渠道")
+            self.assertNotIn("api_key", profile, f"{pid} 不应自带密钥")
+            self.assertNotIn("base_url", profile, f"{pid} 不应自带 Base URL")
+        self.assertEqual(DEFAULT_CONFIG["default_chat_model_profile"], "deepseek-v4.1-flash")
+        self.assertEqual(DEFAULT_CONFIG["default_fast_model_profile"], "deepseek-v4-flash")
 
     def test_default_chat_max_tokens_is_high_enough_for_thinking(self):
         svc = self.make_service()
@@ -158,26 +170,27 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
     def test_user_thinking_settings_override_profile(self):
         async def run():
             svc = self.make_service()
-            # 默认 chat=deepseek-pro（profile disable_thinking=false → 思考开）、fast=deepseek-flash（思考关）
+            # 默认 chat=deepseek-v4.1-flash（profile disable_thinking=false → 思考开）、
+            # fast=deepseek-v4-flash（思考关）
             _, _, chat_thinking = svc._resolve_llm_profile("chat", "telegram:1")
             _, _, fast_thinking = svc._resolve_llm_profile("image", "telegram:1")
-            self.assertTrue(chat_thinking, "deepseek-pro 默认思考开启")
-            self.assertFalse(fast_thinking, "deepseek-flash 默认思考关闭")
+            self.assertTrue(chat_thinking, "默认 chat profile 思考开启")
+            self.assertFalse(fast_thinking, "默认 fast profile 思考关闭")
 
             # 用户显式设置覆盖 profile
             svc.app_store.update_user_model_settings(
-                "1", chat_profile_id="deepseek-pro", chat_thinking=False,
-                fast_profile_id="deepseek-flash", fast_thinking=True,
+                "1", chat_profile_id="deepseek-v4.1-flash", chat_thinking=False,
+                fast_profile_id="deepseek-v4-flash", fast_thinking=True,
             )
             _, _, chat_thinking = svc._resolve_llm_profile("chat", "telegram:1")
             _, _, fast_thinking = svc._resolve_llm_profile("image", "telegram:1")
-            self.assertFalse(chat_thinking, "用户关闭思考应覆盖 deepseek-pro 默认开启")
-            self.assertTrue(fast_thinking, "用户开启思考应覆盖 deepseek-flash 默认关闭")
+            self.assertFalse(chat_thinking, "用户关闭思考应覆盖默认 chat profile 的默认开启")
+            self.assertTrue(fast_thinking, "用户开启思考应覆盖 fast profile 默认关闭")
 
-            # 切到 glm（profile 默认关闭），用户开启应生效
-            svc.app_store.update_user_model_settings("1", fast_profile_id="glm", fast_thinking=True)
+            # 切到 glm-5.2（profile 默认关闭），用户开启应生效
+            svc.app_store.update_user_model_settings("1", fast_profile_id="glm-5.2", fast_thinking=True)
             _, _, glm_thinking = svc._resolve_llm_profile("image", "telegram:1")
-            self.assertTrue(glm_thinking, "glm profile 默认关闭，但用户开启应生效")
+            self.assertTrue(glm_thinking, "glm-5.2 profile 默认关闭，但用户开启应生效")
 
         asyncio.run(run())
 
@@ -904,6 +917,197 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_channel_supplies_endpoint_and_provider_only_reaches_request_body(self):
+        """渠道提供端点与密钥；profile 的 provider_only 落到请求体的 provider.only。"""
+        from telegram_comfyui_selfie import llm_runtime
+
+        async def run():
+            svc = self.make_service()
+            svc.config["model_channels"] = {
+                "openrouter": {
+                    "name": "OpenRouter",
+                    "provider": "openrouter",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "api_key": "OR_CHANNEL_KEY",
+                },
+            }
+            svc.config["global_model_profiles"] = {
+                "mimo-v2.6-pro": {
+                    "name": "MiMo v2.6 Pro · OR",
+                    "channel": "openrouter",
+                    "model": "xiaomi/mimo-v2.6-pro",
+                    "provider_only": "deepinfra/fp8",
+                },
+            }
+            svc.config["default_chat_model_profile"] = "mimo-v2.6-pro"
+            resolved = svc._resolved_llm_config("chat", "telegram:1")
+            self.assertEqual(resolved["api_base"], "https://openrouter.ai/api/v1")
+            self.assertEqual(resolved["api_key"], "OR_CHANNEL_KEY")
+
+            captured = {}
+
+            class Response:
+                status = 200
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+            class Session:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                def post(self, url, **kwargs):
+                    captured["url"] = url
+                    captured["json"] = kwargs.get("json")
+                    return Response()
+
+            output = {"choices": [{"message": {"content": "ok"}}], "usage": {}}
+            with patch("telegram_comfyui_selfie.llm_runtime.aiohttp.ClientSession", Session), \
+                 patch("telegram_comfyui_selfie.llm_runtime.read_limited_json", AsyncMock(return_value=output)), \
+                 patch("telegram_comfyui_selfie.llm_runtime.read_limited_text", AsyncMock(return_value="")):
+                await svc._call_llm_messages(
+                    [{"role": "user", "content": "hi"}],
+                    purpose="chat",
+                    tag="channel-test",
+                    session_id="telegram:1",
+                )
+
+            self.assertEqual(captured["url"], "https://openrouter.ai/api/v1/chat/completions")
+            self.assertEqual(captured["json"]["model"], "xiaomi/mimo-v2.6-pro")
+            self.assertEqual(captured["json"]["provider"], {"only": ["deepinfra/fp8"]})
+            self.assertEqual(llm_runtime._normalize_provider_only(""), [])
+            self.assertEqual(llm_runtime._normalize_provider_only("a/b, c/d"), ["a/b", "c/d"])
+
+        asyncio.run(run())
+
+    def test_user_channel_key_overrides_global_channel_per_user(self):
+        """用户在用户页给自己填的渠道密钥只影响该用户，其他用户仍用全局渠道密钥。"""
+        async def run():
+            svc = self.make_service()
+            svc.config["model_channels"] = {
+                "commandcode": {
+                    "name": "CommandCode",
+                    "provider": "commandcode",
+                    "base_url": "https://api.commandcode.ai/provider/v1",
+                    "api_key": "ADMIN_KEY",
+                },
+            }
+            svc.config["global_model_profiles"] = {
+                "glm-5.2": {"channel": "commandcode", "model": "zai-org/GLM-5.2"},
+            }
+            svc.config["default_chat_model_profile"] = "glm-5.2"
+
+            mine = svc._resolved_llm_config("chat", "telegram:1")
+            self.assertEqual(mine["api_key"], "ADMIN_KEY")
+
+            svc.app_store.upsert_model_channel("1", "commandcode", {
+                "name": "CommandCode",
+                "base_url": "https://api.commandcode.ai/provider/v1",
+                "api_key": "MY_KEY",
+            })
+            mine = svc._resolved_llm_config("chat", "telegram:1")
+            self.assertEqual(mine["api_key"], "MY_KEY")
+            other = svc._resolved_llm_config("chat", "telegram:2")
+            self.assertEqual(other["api_key"], "ADMIN_KEY")
+
+            # 只填密钥时沿用全局渠道的 Base URL
+            svc.app_store.upsert_model_channel("2", "commandcode", {"api_key": "OTHER_KEY"})
+            other = svc._resolved_llm_config("chat", "telegram:2")
+            self.assertEqual(other["api_key"], "OTHER_KEY")
+            self.assertEqual(other["api_base"], "https://api.commandcode.ai/provider/v1")
+
+        asyncio.run(run())
+
+    def test_channel_api_saves_masks_and_refuses_delete_while_referenced(self):
+        from telegram_comfyui_selfie.webui_models import api_delete_model_channel, api_save_model_channel
+
+        async def run():
+            svc = self.make_service()
+            svc.config["model_channels"] = {}
+            svc.config["global_model_profiles"] = {
+                "glm-5.2": {"channel": "commandcode", "model": "zai-org/GLM-5.2"},
+            }
+
+            save_response = await api_save_model_channel(JsonRequest(
+                svc,
+                {
+                    "_scope": "global",
+                    "provider": "commandcode",
+                    "name": "CommandCode",
+                    "base_url": "https://api.commandcode.ai/provider/v1",
+                    "api_key": "ADMIN_SECRET",
+                },
+                match_info={"channel_id": "commandcode"},
+            ))
+            payload = json.loads(save_response.text)
+            self.assertEqual(svc.config["model_channels"]["commandcode"]["api_key"], "ADMIN_SECRET")
+            self.assertEqual(payload["channels"]["commandcode"]["api_key"], "********")
+
+            # 仍被 profile 引用的渠道不能删除，避免模型静默失去端点与密钥。
+            refused = await api_delete_model_channel(JsonRequest(
+                svc,
+                {},
+                match_info={"channel_id": "commandcode"},
+                query={"scope": "global"},
+            ))
+            self.assertEqual(refused.status, 400)
+            self.assertIn("commandcode", svc.config["model_channels"])
+
+            # 未被引用的渠道可删除
+            unused = await api_save_model_channel(JsonRequest(
+                svc,
+                {"_scope": "global", "provider": "openrouter", "base_url": "https://openrouter.ai/api/v1"},
+                match_info={"channel_id": "openrouter"},
+            ))
+            self.assertTrue(json.loads(unused.text)["ok"])
+            deleted = await api_delete_model_channel(JsonRequest(
+                svc,
+                {},
+                match_info={"channel_id": "openrouter"},
+                query={"scope": "global"},
+            ))
+            self.assertTrue(json.loads(deleted.text)["ok"])
+            self.assertNotIn("openrouter", svc.config["model_channels"])
+
+        asyncio.run(run())
+
+    def test_user_channel_save_does_not_copy_admin_secret(self):
+        """用户只填自己的密钥时，不可把管理员密钥抄进用户渠道行。"""
+        from telegram_comfyui_selfie.webui_models import api_save_model_channel
+
+        async def run():
+            svc = self.make_service()
+            svc.config["model_channels"] = {
+                "openrouter": {
+                    "name": "OpenRouter",
+                    "provider": "openrouter",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "api_key": "ADMIN_SECRET",
+                },
+            }
+            response = await api_save_model_channel(JsonRequest(
+                svc,
+                {"_scope": "user", "api_key": "MY_KEY"},
+                match_info={"channel_id": "openrouter"},
+                web_auth={"role": "user", "user_id": "1", "token": "test"},
+            ))
+            self.assertTrue(json.loads(response.text)["ok"])
+            stored = svc.app_store.list_model_channels("1")["openrouter"]
+            self.assertEqual(stored["api_key"], "MY_KEY")
+            self.assertEqual(stored["base_url"], "https://openrouter.ai/api/v1")
+            self.assertEqual(svc.config["model_channels"]["openrouter"]["api_key"], "ADMIN_SECRET")
+
+        asyncio.run(run())
+
     def test_service_loads_model_catalog_before_web_console(self):
         async def run():
             svc = self.make_service()
@@ -960,7 +1164,7 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
     def test_resolved_config_honors_fixed_thinking_for_glm(self):
         async def run():
             svc = self.make_service()
-            svc.app_store.update_user_model_settings("1", chat_profile_id="glm")
+            svc.app_store.update_user_model_settings("1", chat_profile_id="glm-5.2")
             resolved = svc._resolved_llm_config("chat", "telegram:1")
             self.assertFalse(resolved["thinking"])
             self.assertEqual(resolved["thinking_control"], "param")

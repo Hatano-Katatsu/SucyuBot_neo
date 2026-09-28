@@ -15,7 +15,13 @@ from .animaflow_runtime import (
     inspect_animaflow_workflow,
 )
 from .encounter_runtime import normalize_cross_world_encounter_strength
-from .llm_runtime import VISION_PROFILE_DISABLED_ID, _normalize_openai_api_base
+from .llm_runtime import VISION_PROFILE_DISABLED_ID, _normalize_openai_api_base, _normalize_provider_only
+from .model_channels import (
+    build_channel_payload,
+    normalize_channel_id,
+    normalize_profile_channel,
+    provider_presets,
+)
 from .model_security import validate_public_model_base_url
 from .model_thinking import is_kimi_k27_model, normalize_profile_thinking_effort, normalize_thinking_setting
 from .webui_common import (
@@ -34,12 +40,14 @@ SECRET_KEYS = {
 }
 MODEL_SECRET_PLACEHOLDER = "********"
 MODEL_SECRET_KEYS = {"api_key", "api_key_no_think"}
+MODEL_CHANNEL_SECRET_KEYS = ("api_key",)
 YAML_ONLY_CONFIG_KEYS = {
     "comfyui_url", "image_backend", "animatool_turbo_steps", "animatool_turbo_cfg",
     "animatool_filename_prefix", "unet_model", "clip_model", "vae_model",
     "turbo_lora_model", "comfyui_workflow_file", "steps", "cfg",
-    # 全局模型 profile 走专用模型接口，避免通用配置表单把嵌套 dict 字符串化。
+    # 全局模型 profile 与渠道走专用模型接口，避免通用配置表单把嵌套 dict 字符串化。
     "global_model_profiles",
+    "model_channels",
     # 基础设施/运维配置，不允许 WebUI 修改
     "long_memory_db_path", "user_log_enabled", "user_log_dir",
     "web_enabled", "web_host", "web_port",
@@ -69,6 +77,8 @@ def masked_config(service) -> dict[str, Any]:
             secret_present[key] = bool(value)
         elif key == "global_model_profiles":
             values[key] = mask_model_profiles(value if isinstance(value, dict) else {})
+        elif key == "model_channels":
+            values[key] = mask_model_channels(value if isinstance(value, dict) else {})
         else:
             values[key] = value
     return {"values": values, "secret_present": secret_present}
@@ -84,6 +94,18 @@ def mask_model_profile(profile: dict[str, Any] | None) -> dict[str, Any]:
 
 def mask_model_profiles(profiles: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {str(pid): mask_model_profile(profile) for pid, profile in (profiles or {}).items()}
+
+
+def mask_model_channel(channel: dict[str, Any] | None) -> dict[str, Any]:
+    data = dict(channel or {})
+    for key in MODEL_CHANNEL_SECRET_KEYS:
+        if key in data:
+            data[key] = MODEL_SECRET_PLACEHOLDER if data.get(key) else ""
+    return data
+
+
+def mask_model_channels(channels: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {str(cid): mask_model_channel(channel) for cid, channel in (channels or {}).items()}
 
 
 def merge_model_profile_secrets(new_profile: dict[str, Any], old_profile: dict[str, Any] | None) -> dict[str, Any]:
@@ -106,6 +128,34 @@ def validate_model_profile_thinking(profile: dict[str, Any]) -> None:
         and normalize_profile_thinking_effort(profile.get("thinking_effort")) == "none"
     ):
         raise ValueError("Kimi K2.7 Code 强制思考，OpenCode Go 不接受 effort=none")
+
+
+def channel_model_catalog(service, user_id: str = "") -> dict[str, list[str]]:
+    """按渠道聚合启动期发现的模型目录，供 WebUI 选定渠道后过滤模型名候选。
+
+    只返回模型 id，不含密钥；渠道的 Base URL 与目录端点匹配时才算该渠道的模型。
+    """
+    by_base: dict[str, list[str]] = {}
+    for item in service.global_model_catalog():
+        if not isinstance(item, dict):
+            continue
+        api_base = _normalize_openai_api_base(item.get("api_base"))
+        model_id = str(item.get("id") or "").strip()
+        if not api_base or not model_id:
+            continue
+        bucket = by_base.setdefault(api_base, [])
+        if model_id not in bucket:
+            bucket.append(model_id)
+    global_channels = service._model_channels()
+    user_channels = service.app_store.list_model_channels(user_id) if user_id else {}
+    catalog: dict[str, list[str]] = {}
+    for channel_id in sorted(set(global_channels) | set(user_channels)):
+        entry = dict(global_channels.get(channel_id) or {})
+        entry.update(user_channels.get(channel_id) or {})
+        models = by_base.get(_normalize_openai_api_base(entry.get("base_url")))
+        if models:
+            catalog[str(channel_id)] = sorted(models, key=str.casefold)
+    return catalog
 
 
 def resolved_model_summary(service, purpose: str, session_id: str) -> dict[str, Any]:
@@ -340,6 +390,11 @@ async def api_model_profiles(request: web.Request):
     settings = service.app_store.get_user_model_settings(user_id)
     return json_ok({
         "global_profiles": mask_model_profiles(service._global_model_profiles()),
+        # 渠道密钥永远掩码；用户只需知道渠道是否存在、Base URL 与密钥是否已配置。
+        "channels": mask_model_channels(service._model_channels()),
+        "user_channels": mask_model_channels(service.app_store.list_model_channels(user_id)) if user_id else {},
+        "provider_presets": provider_presets(),
+        "channel_models": channel_model_catalog(service, user_id),
         "user_profiles": mask_model_profiles(service.app_store.list_model_profiles(user_id)),
         "settings": settings,
         "user_id": user_id,
@@ -395,10 +450,28 @@ async def api_save_model_profile(request: web.Request):
             merged_payload.update(payload)
             payload = merge_model_profile_secrets(merged_payload, current_profile)
             try:
+                channel_id = normalize_profile_channel(payload.get("channel"))
+            except ValueError as exc:
+                return json_error(str(exc))
+            if channel_id and channel_id not in service._model_channels():
+                return json_error(f"渠道 {channel_id} 不存在")
+            if channel_id:
+                payload["channel"] = channel_id
+                # 渠道是端点与密钥的单一来源；profile 不再重复保存，避免换 key 后留下旧值。
+                for key in ("base_url", "api_key", "base_url_no_think", "api_key_no_think"):
+                    payload.pop(key, None)
+            else:
+                payload.pop("channel", None)
+            provider_only = _normalize_provider_only(payload.get("provider_only"))
+            if provider_only:
+                payload["provider_only"] = ",".join(provider_only)
+            else:
+                payload.pop("provider_only", None)
+            try:
                 validate_model_profile_thinking(payload)
             except ValueError as exc:
                 return json_error(str(exc))
-            if not payload.get("api_key") and catalog_source_profile_id:
+            if not channel_id and not payload.get("api_key") and catalog_source_profile_id:
                 source_profile = profiles.get(catalog_source_profile_id) or {}
                 requested_base = _normalize_openai_api_base(payload.get("base_url"))
                 for base_key, secret_key in (
@@ -424,7 +497,33 @@ async def api_save_model_profile(request: web.Request):
     current = service.app_store.list_model_profiles(user_id).get(profile_id) or {}
     payload = merge_model_profile_secrets(payload, current)
     try:
+        channel_id = normalize_profile_channel(payload.get("channel"))
+    except ValueError as exc:
+        return json_error(str(exc))
+    global_channels = service._model_channels()
+    user_channels = service.app_store.list_model_channels(user_id)
+    if channel_id and channel_id not in global_channels and channel_id not in user_channels:
+        return json_error(f"渠道 {channel_id} 不存在")
+    if channel_id:
+        payload["channel"] = channel_id
+        # 渠道是端点与密钥的单一来源，私有 profile 不再重复保存。
+        for key in ("base_url", "api_key", "base_url_no_think", "api_key_no_think"):
+            payload.pop(key, None)
+    else:
+        payload.pop("channel", None)
+    provider_only = _normalize_provider_only(payload.get("provider_only"))
+    if provider_only:
+        payload["provider_only"] = ",".join(provider_only)
+    else:
+        payload.pop("provider_only", None)
+    effective_base_url = str(payload.get("base_url") or "").strip()
+    if not effective_base_url and channel_id:
+        channel_entry = user_channels.get(channel_id) or global_channels.get(channel_id) or {}
+        effective_base_url = str((channel_entry or {}).get("base_url") or "").strip()
+    try:
         validate_model_profile_thinking(payload)
+        if effective_base_url:
+            validate_public_model_base_url(effective_base_url)
         for key in ("base_url", "base_url_no_think"):
             if payload.get(key):
                 validate_public_model_base_url(payload[key])
@@ -459,6 +558,111 @@ async def api_delete_model_profile(request: web.Request):
     if not service.app_store.delete_model_profile(user_id, profile_id):
         return json_error("模型 profile 不存在", status=404)
     return json_ok({"user_profiles": mask_model_profiles(service.app_store.list_model_profiles(user_id))})
+
+
+async def api_save_model_channel(request: web.Request):
+    """新增/修改渠道（端点与密钥的唯一维护入口）。
+
+    scope=global 写配置文件的共享渠道（管理员）；scope=user 写该用户自己的渠道，
+    按字段覆盖同名全局渠道，用于用户自备密钥。
+    """
+    service = service_from(request)
+    user_id = (request.get("web_auth") or {}).get("user_id", "")
+    try:
+        channel_id = normalize_channel_id(request.match_info["channel_id"])
+    except ValueError as exc:
+        return json_error(str(exc))
+    try:
+        payload = await request.json()
+    except Exception:
+        return json_error("请求体不是合法 JSON")
+    if not isinstance(payload, dict):
+        return json_error("渠道配置必须是 JSON 对象")
+    scope_value = payload.pop("_scope", None)
+    if scope_value is None:
+        scope_value = payload.pop("scope", None)
+    if scope_value is None:
+        scope_value = request.query.get("scope") or "global"
+    scope = str(scope_value or "global").strip().lower()
+    if scope == "global":
+        require_admin(request)
+        async with config_operation_lock(service):
+            channels = copy.deepcopy(service._model_channels())
+            try:
+                channels[channel_id] = build_channel_payload(
+                    payload,
+                    existing=channels.get(channel_id) or {},
+                    channel_id=channel_id,
+                )
+            except ValueError as exc:
+                return json_error(str(exc))
+            candidate = copy.deepcopy(service.config)
+            candidate["model_channels"] = channels
+            try:
+                validate_config_candidate(candidate)
+                await _replace_config(service, candidate)
+            except Exception as exc:
+                return json_error(f"渠道保存失败: {exc}", status=500)
+        return json_ok({"channels": mask_model_channels(channels)})
+    if scope != "user":
+        return json_error("scope 只支持 global 与 user")
+    if not user_id:
+        return json_error("缺少用户身份", status=403)
+    if is_admin(request) and request.query.get("user_id"):
+        user_id = request.query.get("user_id") or user_id
+    user_channels = service.app_store.list_model_channels(user_id)
+    global_channel = service._model_channels().get(channel_id) or {}
+    # Base URL / 名称可以沿用同名全局渠道，但密钥只用用户自己的，避免把管理员密钥抄进用户行。
+    defaults = dict(user_channels.get(channel_id) or {})
+    for key in ("base_url", "name", "provider"):
+        if not defaults.get(key) and isinstance(global_channel, dict) and global_channel.get(key):
+            defaults[key] = global_channel[key]
+    try:
+        channel = build_channel_payload(payload, existing=defaults, channel_id=channel_id)
+        validate_public_model_base_url(channel["base_url"])
+    except ValueError as exc:
+        return json_error(str(exc))
+    service.app_store.upsert_model_channel(user_id, channel_id, channel)
+    return json_ok({"user_channels": mask_model_channels(service.app_store.list_model_channels(user_id))})
+
+
+async def api_delete_model_channel(request: web.Request):
+    service = service_from(request)
+    user_id = (request.get("web_auth") or {}).get("user_id", "")
+    channel_id = str(request.match_info["channel_id"] or "").strip()
+    scope = str(request.query.get("scope") or "global").strip().lower()
+    if scope == "user":
+        if is_admin(request) and request.query.get("user_id"):
+            user_id = request.query.get("user_id") or user_id
+        if not user_id:
+            return json_error("缺少用户身份", status=403)
+        if not service.app_store.delete_model_channel(user_id, channel_id):
+            return json_error("渠道不存在", status=404)
+        return json_ok({"user_channels": mask_model_channels(service.app_store.list_model_channels(user_id))})
+    if scope != "global":
+        return json_error("scope 只支持 global 与 user")
+    require_admin(request)
+    async with config_operation_lock(service):
+        channels = copy.deepcopy(service._model_channels())
+        if channel_id not in channels:
+            return json_error("渠道不存在", status=404)
+        used_by = sorted(
+            profile_id
+            for profile_id, profile in service._global_model_profiles().items()
+            if str((profile or {}).get("channel") or "").strip() == channel_id
+        )
+        if used_by:
+            # 静默删除会让这些模型失去端点与密钥，宁可让管理员先改 profile。
+            return json_error(f"渠道仍被这些模型使用：{'、'.join(used_by)}")
+        channels.pop(channel_id, None)
+        candidate = copy.deepcopy(service.config)
+        candidate["model_channels"] = channels
+        try:
+            validate_config_candidate(candidate)
+            await _replace_config(service, candidate)
+        except Exception as exc:
+            return json_error(f"渠道删除失败: {exc}", status=500)
+    return json_ok({"channels": mask_model_channels(channels)})
 
 
 async def api_update_model_settings(request: web.Request):

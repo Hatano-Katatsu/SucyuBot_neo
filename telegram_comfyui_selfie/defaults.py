@@ -256,36 +256,100 @@ SCENES = [
 ]
 
 
-GLOBAL_MODEL_PROFILES = {
-    "deepseek-pro": {
-        "name": "DeepSeek V4 Pro",
+# 渠道保存端点与密钥；模型 profile 只声明 channel + model，换 key 或换网关时
+# 只需改渠道一处。
+MODEL_CHANNELS = {
+    "commandcode": {
+        "name": "CommandCode",
+        "provider": "commandcode",
+        "base_url": "https://api.commandcode.ai/provider/v1",
         "api_key": "",
-        "base_url": "https://opencode.ai/zen/go/v1",
-        "model": "deepseek-v4-pro",
+    },
+    "openrouter": {
+        "name": "OpenRouter",
+        "provider": "openrouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key": "",
+    },
+    "deepseek": {
+        "name": "DeepSeek 官方",
+        "provider": "deepseek",
+        "base_url": "https://api.deepseek.com",
+        "api_key": "",
+    },
+}
+
+GLOBAL_MODEL_PROFILES = {
+    "deepseek-v4.1-flash": {
+        "name": "DeepSeek V4.1 Flash",
+        "channel": "commandcode",
+        "model": "deepseek/deepseek-v4.1-flash",
+        "timeout": "300",
+        "max_tokens": "",
+        "disable_thinking": False,
+        "thinking_control": "param",
+        "thinking_effort": "low",
+    },
+    "glm-5.2": {
+        "name": "GLM 5.2",
+        "channel": "commandcode",
+        "model": "zai-org/GLM-5.2",
         "timeout": 300,
+        "disable_thinking": True,
+        "thinking_fixed": True,
+        "thinking_control": "param",
+    },
+    "glm-5.3-flash": {
+        "name": "GLM 5.3 Flash",
+        "channel": "commandcode",
+        "model": "z-ai/glm-5.3-flash",
+        "max_tokens": "",
+        "timeout": "",
+        "thinking_effort": "low",
+    },
+    "kimi-k2.7-code": {
+        "name": "Kimi K2.7 Code",
+        "channel": "commandcode",
+        "model": "moonshotai/Kimi-K2.7-Code",
+        "max_tokens": "",
+        "timeout": "",
+        "thinking_effort": "medium",
+    },
+    "mimo-v2.6-pro": {
+        "name": "MiMo v2.6 Pro",
+        "channel": "openrouter",
+        "model": "xiaomi/mimo-v2.6-pro",
+        "timeout": "300",
+        "max_tokens": "",
         "disable_thinking": False,
         "thinking_fixed": True,
         "thinking_control": "param_always",
+        "thinking_effort": "low",
+        "provider_only": "deepinfra/fp8",
     },
-    "deepseek-flash": {
+    "mimo-v2.6-flash": {
+        "name": "MiMo v2.6 Flash",
+        "channel": "openrouter",
+        "model": "xiaomi/mimo-v2.6-flash",
+        "max_tokens": "",
+        "timeout": "",
+        "thinking_effort": "low",
+    },
+    "deepseek-v4-pro": {
+        "name": "DeepSeek V4 Pro",
+        "channel": "deepseek",
+        "model": "deepseek-v4-pro",
+    },
+    "deepseek-v4-flash": {
         "name": "DeepSeek V4 Flash",
-        "api_key": "",
-        "base_url": "https://opencode.ai/zen/go/v1",
-        "model": "deepseek-v4-flash",
-        "timeout": 300,
+        "channel": "deepseek",
+        "model": "deepseek-flash",
+        "timeout": "300",
         "disable_thinking": True,
         "thinking_fixed": True,
         "thinking_control": "param",
-    },
-    "glm": {
-        "name": "GLM 5.2",
-        "api_key": "",
-        "base_url": "https://opencode.ai/zen/go/v1",
-        "model": "glm-5.2",
-        "timeout": 300,
-        "disable_thinking": True,
-        "thinking_fixed": True,
-        "thinking_control": "param",
+        "max_tokens": "8192",
+        "thinking_effort": "",
     },
 }
 
@@ -313,8 +377,8 @@ DEFAULT_CONFIG = {
     "vae_model": "qwen_image_vae.safetensors",
     "turbo_lora_model": "anima-turbo-lora-v0.2.safetensors",
     "comfyui_local_socket_port": "7789",
-    "default_chat_model_profile": "deepseek-pro",
-    "default_fast_model_profile": "deepseek-flash",
+    "default_chat_model_profile": "deepseek-v4.1-flash",
+    "default_fast_model_profile": "deepseek-v4-flash",
     "default_vision_model_profile": "",
     # 关闭时让 provider 使用自身采样默认值，不下发 temperature/top_p/惩罚参数。
     "llm_sampling_params_enabled": True,
@@ -329,6 +393,7 @@ DEFAULT_CONFIG = {
     "telegram_update_drain_timeout_seconds": "30",
     "telegram_update_max_attempts": "3",
     "telegram_update_retry_base_seconds": "1",
+    "model_channels": MODEL_CHANNELS,
     "global_model_profiles": GLOBAL_MODEL_PROFILES,
     "llm_temperature_scene": "0.95",
     "llm_temperature_translate": "0.3",
@@ -391,6 +456,10 @@ DEFAULT_CONFIG = {
     "short_context_reset_gap_hours": "2",
     "user_log_enabled": True,
     "user_log_dir": "",
+    # 单条活动日志正文上限（字）；超长 payload/响应会被截断标注，0 表示不截断。
+    "user_log_body_chars": "2000",
+    # 完整 payload / DEBUG 日志（payload_debug.jsonl、llm_debug.jsonl）的保留天数。
+    "debug_log_retention_days": "30",
     "chat_reply_length": "",
     "chat_split_paragraphs": "true",
     "width": "832",

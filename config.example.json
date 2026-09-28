@@ -23,8 +23,8 @@
   "clip_model": "qwen_3_06b_base.safetensors",
   "vae_model": "qwen_image_vae.safetensors",
   "turbo_lora_model": "anima-turbo-lora-v0.2.safetensors",
-  "default_chat_model_profile": "deepseek-pro",
-  "default_fast_model_profile": "deepseek-flash",
+  "default_chat_model_profile": "deepseek-v4.1-flash",
+  "default_fast_model_profile": "deepseek-v4-flash",
   "default_vision_model_profile": "",
   "llm_sampling_params_enabled": true,
   "photo_caption_wait_seconds": "30",
@@ -33,33 +33,97 @@
   "telegram_update_drain_timeout_seconds": "30",
   "telegram_update_max_attempts": "3",
   "telegram_update_retry_base_seconds": "1",
+  "model_channels": {
+    "commandcode": {
+      "name": "CommandCode",
+      "provider": "commandcode",
+      "base_url": "https://api.commandcode.ai/provider/v1",
+      "api_key": ""
+    },
+    "openrouter": {
+      "name": "OpenRouter",
+      "provider": "openrouter",
+      "base_url": "https://openrouter.ai/api/v1",
+      "api_key": ""
+    },
+    "deepseek": {
+      "name": "DeepSeek 官方",
+      "provider": "deepseek",
+      "base_url": "https://api.deepseek.com",
+      "api_key": ""
+    }
+  },
   "global_model_profiles": {
-    "deepseek-pro": {
-      "name": "DeepSeek V4 Pro",
-      "api_key": "",
-      "base_url": "https://opencode.ai/zen/go/v1",
-      "model": "deepseek-v4-pro",
-      "timeout": 300,
+    "deepseek-v4.1-flash": {
+      "name": "DeepSeek V4.1 Flash",
+      "channel": "commandcode",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "timeout": "300",
+      "max_tokens": "",
       "disable_thinking": false,
-      "thinking_fixed": true
+      "thinking_control": "param",
+      "thinking_effort": "low"
     },
-    "deepseek-flash": {
-      "name": "DeepSeek V4 Flash",
-      "api_key": "",
-      "base_url": "https://opencode.ai/zen/go/v1",
-      "model": "deepseek-v4-flash",
-      "timeout": 300,
-      "disable_thinking": true,
-      "thinking_fixed": true
-    },
-    "glm": {
+    "glm-5.2": {
       "name": "GLM 5.2",
-      "api_key": "",
-      "base_url": "https://opencode.ai/zen/go/v1",
-      "model": "glm-5.2",
-      "timeout": 300,
+      "channel": "commandcode",
+      "model": "zai-org/GLM-5.2",
+      "timeout": "300",
       "disable_thinking": true,
-      "thinking_fixed": true
+      "thinking_fixed": true,
+      "thinking_control": "param"
+    },
+    "glm-5.3-flash": {
+      "name": "GLM 5.3 Flash",
+      "channel": "commandcode",
+      "model": "z-ai/glm-5.3-flash",
+      "max_tokens": "",
+      "timeout": "",
+      "thinking_effort": "low"
+    },
+    "kimi-k2.7-code": {
+      "name": "Kimi K2.7 Code",
+      "channel": "commandcode",
+      "model": "moonshotai/Kimi-K2.7-Code",
+      "max_tokens": "",
+      "timeout": "",
+      "thinking_effort": "medium"
+    },
+    "mimo-v2.6-pro": {
+      "name": "MiMo v2.6 Pro",
+      "channel": "openrouter",
+      "model": "xiaomi/mimo-v2.6-pro",
+      "timeout": "300",
+      "max_tokens": "",
+      "disable_thinking": false,
+      "thinking_fixed": true,
+      "thinking_control": "param_always",
+      "thinking_effort": "low",
+      "provider_only": "deepinfra/fp8"
+    },
+    "mimo-v2.6-flash": {
+      "name": "MiMo v2.6 Flash",
+      "channel": "openrouter",
+      "model": "xiaomi/mimo-v2.6-flash",
+      "max_tokens": "",
+      "timeout": "",
+      "thinking_effort": "low"
+    },
+    "deepseek-v4-pro": {
+      "name": "DeepSeek V4 Pro",
+      "channel": "deepseek",
+      "model": "deepseek-v4-pro"
+    },
+    "deepseek-v4-flash": {
+      "name": "DeepSeek V4 Flash",
+      "channel": "deepseek",
+      "model": "deepseek-flash",
+      "timeout": "300",
+      "disable_thinking": true,
+      "thinking_fixed": true,
+      "thinking_control": "param",
+      "max_tokens": "8192",
+      "thinking_effort": ""
     }
   },
   "llm_temperature_scene": "0.95",
@@ -80,6 +144,8 @@
   "long_memory_enabled": true,
   "long_memory_extract_enabled": true,
   "long_memory_db_path": "",
+  "user_log_body_chars": "2000",
+  "debug_log_retention_days": "30",
   "long_memory_context_limit": "8",
   "context_window_message_limit": "30",
   "checkpoint_keep_message_limit": "10",

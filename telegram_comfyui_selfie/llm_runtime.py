@@ -88,6 +88,29 @@ def _openai_models_url(value: Any) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
 
 
+# 单次请求最多锁定的上游端点数量，避免 profile 里塞入超长路由串。
+MAX_PROVIDER_ONLY_ENTRIES = 8
+
+
+def _normalize_provider_only(value: Any) -> list[str]:
+    """解析 profile 的 provider_only（OpenRouter provider.only 路由锁定）。
+
+    支持逗号分隔字符串与字符串列表，例如 "deepinfra/fp8"。
+    """
+    if isinstance(value, (list, tuple, set)):
+        raw_items = [str(item) for item in value]
+    else:
+        raw_items = str(value or "").split(",")
+    picked: list[str] = []
+    for item in raw_items:
+        name = item.strip()
+        if name and name not in picked:
+            picked.append(name)
+        if len(picked) >= MAX_PROVIDER_ONLY_ENTRIES:
+            break
+    return picked
+
+
 # 思考文本泄漏清洗：只处理显式的思考标签 <thinking>/<reasoning>/<analysis>/<think>。
 # （MiniMax 等端点把思考以 <think> 块直接混进 content。）
 # 不做关键词启发式判断（如 "we need to"），避免误判正常输出。
@@ -220,6 +243,53 @@ class LLMRuntimeMixin:
         profiles = self.config.get("global_model_profiles") or {}
         return profiles if isinstance(profiles, dict) else {}
 
+    def _model_channels(self) -> dict[str, dict[str, Any]]:
+        channels = self.config.get("model_channels") or {}
+        return channels if isinstance(channels, dict) else {}
+
+    def _user_model_channels(self, user_id: str) -> dict[str, dict[str, Any]]:
+        if not user_id:
+            return {}
+        channels = self.app_store.list_model_channels(user_id) or {}
+        return channels if isinstance(channels, dict) else {}
+
+    def _channel_endpoint(self, channel_id: str, user_id: str = "") -> tuple[str, str]:
+        """返回渠道的 (base_url, api_key)；用户私有渠道按字段覆盖全局渠道。
+
+        典型 BYOK 用法：用户只为同名渠道填自己的 API Key，Base URL 继续沿用全局值。
+        """
+        key = str(channel_id or "").strip()
+        user_channel = self._user_model_channels(user_id).get(key) or {}
+        global_channel = self._model_channels().get(key) or {}
+        base_url = ""
+        api_key = ""
+        for source in (user_channel, global_channel):
+            if not isinstance(source, dict):
+                continue
+            base_url = base_url or str(source.get("base_url") or "").strip()
+            api_key = api_key or str(source.get("api_key") or "").strip()
+        return base_url, api_key
+
+    def _apply_model_channel(self, profile: dict[str, Any], user_id: str = "") -> dict[str, Any]:
+        """profile 声明 channel 时，用渠道的 Base URL 与密钥覆盖自身配置。
+
+        渠道保存的是端点与密钥的单一来源；用户私有渠道优先，缺字段时回落到全局渠道。
+        """
+        channel_id = str(profile.get("channel") or "").strip()
+        if not channel_id:
+            return dict(profile)
+        base_url, api_key = self._channel_endpoint(channel_id, user_id)
+        if not base_url and not api_key:
+            return dict(profile)
+        merged = dict(profile)
+        if base_url:
+            merged["base_url"] = base_url
+            merged["base_url_no_think"] = base_url
+        if api_key:
+            merged["api_key"] = api_key
+            merged["api_key_no_think"] = api_key
+        return merged
+
     @staticmethod
     def _extract_model_catalog_ids(payload: Any) -> list[str]:
         """兼容 OpenAI data 数组以及常见 models 数组响应。"""
@@ -288,6 +358,7 @@ class LLMRuntimeMixin:
         sources: dict[tuple[str, str], dict[str, Any]] = {}
         for profile_id, raw_profile in self._global_model_profiles().items():
             profile = raw_profile if isinstance(raw_profile, dict) else {}
+            profile = self._apply_model_channel(profile)
             branches = (
                 (profile.get("base_url"), profile.get("api_key")),
                 (
@@ -394,6 +465,10 @@ class LLMRuntimeMixin:
         if not profile and global_profiles:
             profile_id, profile = next(iter(global_profiles.items()))
             profile_scope = "global"
+        if profile:
+            # 渠道端点对全局与私有 profile 同时生效：私有 profile 可引用用户自己
+            # 配好密钥的渠道，也允许沿用同名全局渠道。
+            profile = self._apply_model_channel(profile, user_id)
         thinking, thinking_effort = self._profile_thinking_resolution(purpose, profile, settings)
         return str(profile_id or ""), dict(profile or {}), thinking, thinking_effort, profile_scope
 
@@ -505,6 +580,7 @@ class LLMRuntimeMixin:
             "max_tokens": profile.get("max_tokens") or self._get_llm_value(purpose, "max_tokens", "4096") or "4096",
             "timeout": profile.get("timeout") or 120,
             "thinking_control": thinking_control,
+            "provider_only": profile.get("provider_only") or "",
         }
 
     def _record_llm_usage_from_response(
@@ -663,8 +739,8 @@ class LLMRuntimeMixin:
             path.parent.mkdir(parents=True, exist_ok=True)
             self._migrate_legacy_llm_debug_log()
             self._remove_llm_debug_legacy_backups()
-            # DEBUG 只保留当前块和一个历史分片；INFO 的 telegram_*.log 不受此限制。
-            self._rotate_log_file_if_needed(path, max_archives=1)
+            # 完整 LLM 请求/返回按保留期（debug_log_retention_days，默认 30 天）清理。
+            self._rotate_log_file_if_needed(path, retention_days=self._debug_log_retention_days())
             with path.open("a", encoding="utf-8", newline="\n") as handle:
                 for entry in batch:
                     handle.write(json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n")
@@ -716,13 +792,50 @@ class LLMRuntimeMixin:
             meta["finished_at"] = now
             meta["duration_ms"] = round(max(0, now - float(meta["started_at"])) * 1000, 1)
             entry["request_meta"] = meta
-            # INFO 长期保留小型指纹与三态用量，完整正文仍只进入轮转 DEBUG。
+            # INFO 只留一行紧凑摘要（关联 ID、端点、模型、用量、耗时），
+            # 完整指纹、消息哈希与原始 usage 改走 DEBUG：单条 INFO 日志不再背 2 KB JSON。
             try:
-                self._ulog(session_id, "LLM_METRICS", json.dumps({
-                    **meta, "tag": tag, "purpose": purpose, "model": resolved.get("model"),
-                    "profile_id": resolved.get("profile_id"), "profile_scope": resolved.get("profile_scope"),
-                    "status": status, "usage": {k: v for k, v in usage_summary.items() if k != "raw"},
-                }, ensure_ascii=False, separators=(",", ":")))
+                summary = {
+                    "request_id": meta.get("request_id", ""),
+                    "attempt": meta.get("attempt", 1),
+                    "duration_ms": meta.get("duration_ms", 0),
+                    "tag": tag or "-",
+                    "purpose": purpose or "-",
+                    "model": resolved.get("model") or "-",
+                    "profile_id": resolved.get("profile_id") or "-",
+                    "profile_scope": resolved.get("profile_scope") or "",
+                    "status": status if status is not None else "-",
+                    "layout_version": meta.get("layout_version", ""),
+                    "endpoint": meta.get("endpoint", ""),
+                    "prompt_tokens": usage_summary.get("prompt_tokens", 0),
+                    "completion_tokens": usage_summary.get("completion_tokens", 0),
+                    "cached_tokens": usage_summary.get("cached_tokens", 0),
+                    "cache_reported": usage_summary.get("cache_reported", False),
+                    "cache_source": usage_summary.get("cache_source", ""),
+                }
+                self._ulog(
+                    session_id,
+                    "LLM_METRICS",
+                    " ".join(f"{key}={value}" for key, value in summary.items()),
+                )
+                # 完整指纹、消息哈希与原始 usage 只进 payload 日志（保留期默认 30 天）。
+                payload_log = getattr(self, "_ulog_payload", None)
+                if payload_log:
+                    payload_log(
+                        session_id,
+                        "LLM_METRICS",
+                        json.dumps(
+                            {
+                                **meta,
+                                "tag": tag,
+                                "purpose": purpose,
+                                "status": status,
+                                "usage": {k: v for k, v in usage_summary.items() if k != "raw"},
+                            },
+                            ensure_ascii=False,
+                            separators=(",", ":"),
+                        ),
+                    )
             except Exception:
                 logger.debug("record LLM metrics failed", exc_info=True)
         if error:
@@ -943,6 +1056,11 @@ class LLMRuntimeMixin:
             body["tools"] = tools
         if tool_choice is not None:
             body["tool_choice"] = tool_choice
+        provider_only = _normalize_provider_only(resolved.get("provider_only"))
+        if provider_only:
+            # OpenRouter 等聚合网关：provider.only 把本次请求锁定到指定上游端点
+            # （如 deepinfra/fp8），避免被路由到质量不稳定的供应商。
+            body["provider"] = {"only": provider_only}
         request_messages = messages
         if purpose not in {"chat", "vision"}:
             vision_resolved = self._resolved_llm_config("vision", session_id)

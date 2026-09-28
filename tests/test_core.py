@@ -1987,9 +1987,11 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
         self.assertIn("x" * 120, archived_text)
         self.assertTrue(archived_text.endswith("\n"))
 
-    def test_llm_debug_rotation_keeps_only_one_historical_chunk(self):
+    def test_llm_debug_rotation_keeps_chunks_within_retention_window(self):
+        """完整 DEBUG 日志按保留期清理：只丢弃超期分片，不限制分片数量。"""
         svc = self.make_service()
         svc.config["user_log_rotate_bytes"] = 200
+        svc.config["debug_log_retention_days"] = "30"
         resolved = {"profile_id": "debug", "model": "model", "thinking": False}
 
         for index in range(4):
@@ -2007,9 +2009,46 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
 
         path = svc._llm_debug_log_path()
         archives = svc._log_archive_paths(path)
-        self.assertEqual(len(archives), 1)
+        self.assertGreaterEqual(len(archives), 2)
         self.assertIn("request-3", path.read_text(encoding="utf-8"))
-        self.assertNotIn("request-0", path.read_text(encoding="utf-8"))
+
+        # 超过保留期的分片被清理，保留期内的分片保留。
+        import os
+        stale = archives[0]
+        stale_stamp = time.time() - 40 * 86400
+        os.utime(stale, (stale_stamp, stale_stamp))
+        svc._log_age_prune_stamps = {}
+        svc._prune_log_by_age(path, svc._debug_log_retention_days())
+        self.assertFalse(stale.exists())
+        for archive in archives[1:]:
+            self.assertTrue(archive.exists())
+
+    def test_llm_debug_rotation_drops_expired_lines_from_current_chunk(self):
+        svc = self.make_service()
+        svc.config["user_log_rotate_bytes"] = 200
+        svc.config["debug_log_retention_days"] = "30"
+        resolved = {"profile_id": "debug", "model": "model", "thinking": False}
+        svc._record_llm_debug(
+            purpose="chat",
+            tag="retention",
+            session_id="telegram:123",
+            resolved=resolved,
+            request_url="https://example.invalid/v1/chat/completions",
+            request_body={"messages": [{"role": "user", "content": "stale-line"}]},
+            response={"choices": [{"message": {"content": "ok"}}]},
+            status=200,
+        )
+        svc._flush_llm_debug(force=True)
+        path = svc._llm_debug_log_path()
+        rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        rows[-1]["ts"] = time.time() - 40 * 86400
+        path.write_text(
+            "\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+        svc._log_age_prune_stamps = {}
+        svc._prune_log_by_age(path, svc._debug_log_retention_days())
+        self.assertNotIn("stale-line", path.read_text(encoding="utf-8"))
 
     def test_web_system_error_log_reads_llm_summary_without_full_debug_payload(self):
         async def run():
@@ -7832,16 +7871,21 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
             self.assertTrue(ok, err)
             self.assertEqual(imgs, [b"image-bytes"])
             text = svc._user_log_path(sid).read_text(encoding="utf-8")
+            # 活动日志只留便于定位的一行摘要。
             self.assertIn("PROMPT", text)
-            self.assertIn("PROMPT_SLOTS", text)
             self.assertIn("seed=123", text)
-            self.assertIn("quality=", text)
-            self.assertIn("base_appearance=", text)
             self.assertIn("scene=standing by window", text)
-            self.assertIn("one_shot_appearance=white dress", text)
             self.assertIn("positive=", text)
             self.assertIn("negative=", text)
-            self.assertIn("standing by window", text)
+            # 完整 prompt / 槽位明细只进 payload 日志（按保留期清理）。
+            payload_text = svc._payload_log_path().read_text(encoding="utf-8")
+            self.assertIn("PROMPT_SLOTS", payload_text)
+            self.assertIn("quality=", payload_text)
+            self.assertIn("base_appearance=", payload_text)
+            self.assertIn("scene=standing by window", payload_text)
+            self.assertIn("one_shot_appearance=white dress", payload_text)
+            self.assertIn("standing by window", payload_text)
+            self.assertNotIn("ANIMAFLOW_PAYLOAD", text)
 
         asyncio.run(run())
 

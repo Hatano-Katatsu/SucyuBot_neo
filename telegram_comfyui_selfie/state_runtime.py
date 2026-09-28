@@ -462,7 +462,92 @@ class ServiceStateMixin:
             except OSError:
                 logger.debug("log archive prune failed path=%s", archive, exc_info=True)
 
-    def _rotate_log_file_if_needed(self, path: Path, *, max_archives: int | None = None) -> None:
+    def _debug_log_retention_days(self) -> int:
+        """完整 payload / DEBUG 日志的保留天数；<=0 表示不按时间清理。"""
+        try:
+            return int(self.config.get("debug_log_retention_days", 30) or 0)
+        except (TypeError, ValueError):
+            return 30
+
+    @staticmethod
+    def _log_line_timestamp(line: str) -> float | None:
+        """取出 JSONL 的 ts 或文本行首时间；无法判断时返回 None（视为未过期）。"""
+        text = (line or "").strip()
+        if not text:
+            return None
+        if text.startswith("{"):
+            try:
+                payload = json.loads(text)
+            except Exception:
+                return None
+            try:
+                return float(payload.get("ts"))
+            except (TypeError, ValueError):
+                return None
+        head = text[:19]
+        try:
+            return datetime.strptime(head, "%Y-%m-%d %H:%M:%S").timestamp()
+        except ValueError:
+            return None
+
+    def _should_prune_log_by_age(self, path: Path) -> bool:
+        """按路径节流按龄清理：payload 日志每次写入都重写整文件太贵。"""
+        stamps = getattr(self, "_log_age_prune_stamps", None)
+        if not isinstance(stamps, dict):
+            stamps = {}
+            self._log_age_prune_stamps = stamps
+        key = str(path)
+        now = time.time()
+        try:
+            last = float(stamps.get(key) or 0)
+        except (TypeError, ValueError):
+            last = 0.0
+        if now - last < 3600:
+            return False
+        stamps[key] = now
+        return True
+
+    def _prune_log_by_age(self, path: Path, days: int) -> None:
+        """按保留期清理：删除超期的历史分片，并裁掉当前文件里超期的行。"""
+        if days <= 0:
+            return
+        now = time.time()
+        cutoff = now - days * 86400
+        for archive in self._log_archive_paths(path):
+            try:
+                if archive.stat().st_mtime < cutoff:
+                    archive.unlink()
+            except OSError:
+                logger.debug("expired log archive prune failed path=%s", archive, exc_info=True)
+        if not path.exists():
+            return
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            kept = []
+            dropped = 0
+            for line in lines:
+                stamp = self._log_line_timestamp(line)
+                if stamp is not None and stamp < cutoff:
+                    dropped += 1
+                    continue
+                kept.append(line)
+            if not dropped:
+                return
+            temp = path.with_name(f"{path.name}.prune.tmp")
+            with temp.open("w", encoding="utf-8", newline="\n") as handle:
+                for line in kept:
+                    handle.write(line + "\n")
+            temp.replace(path)
+        except Exception:
+            logger.debug("log age prune failed path=%s", path, exc_info=True)
+
+    def _rotate_log_file_if_needed(
+        self,
+        path: Path,
+        *,
+        max_archives: int | None = None,
+        retention_days: int | None = None,
+    ) -> None:
         """日志按完整行滚动分块；只有写入下一条前才切块，不拆当前条目。"""
         try:
             limit = int(self.config.get("user_log_rotate_bytes", 6 * 1024 * 1024) or 6 * 1024 * 1024)
@@ -471,6 +556,8 @@ class ServiceStateMixin:
         if limit <= 0:
             if max_archives is not None:
                 self._prune_log_archives(path, max_archives)
+            if retention_days and self._should_prune_log_by_age(path):
+                self._prune_log_by_age(path, retention_days)
             return
         try:
             if path.exists() and path.stat().st_size >= limit:
@@ -487,9 +574,50 @@ class ServiceStateMixin:
             logger.debug("user log rotate failed", exc_info=True)
         if max_archives is not None:
             self._prune_log_archives(path, max_archives)
+        if retention_days and self._should_prune_log_by_age(path):
+            self._prune_log_by_age(path, retention_days)
+
+    def _payload_log_path(self) -> Path:
+        return self._user_log_dir() / "payload_debug.jsonl"
+
+    def _ulog_payload(self, session_id: str, tag: str, message: str = "") -> None:
+        """写入完整 payload/prompt/指标明细。
+
+        这类机器明细只进按保留期（默认 30 天）清理的 payload 日志，不写持久活动日志，
+        日志页看到的 telegram_*.log 只保留交互、系统决策与高价值 debug。
+        """
+        if not session_id:
+            return
+        body = (message or "").replace("\r", "").replace("\n", " ⏎ ").strip()
+        if not body:
+            return
+        if len(body) > 200_000:
+            body = f"{body[:200_000]} …（payload 日志截断 {len(body) - 200_000} 字）"
+        now = time.time()
+        try:
+            try:
+                time_text = self._session_now(session_id).strftime("%Y-%m-%d %H:%M:%S")
+            except Exception:
+                time_text = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            path = self._payload_log_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._rotate_log_file_if_needed(path, retention_days=self._debug_log_retention_days())
+            line = json.dumps(
+                {"ts": now, "time": time_text, "session_id": session_id, "tag": tag, "body": body},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            with path.open("a", encoding="utf-8", newline="\n") as handle:
+                handle.write(line + "\n")
+        except Exception:
+            logger.debug("payload log write failed", exc_info=True)
 
     def _ulog(self, session_id: str, tag: str, message: str = ""):
-        """按用户追加一行活动日志。事件级，纯同步，事件循环内原子完成。"""
+        """按用户追加一行活动日志。事件级，纯同步，事件循环内原子完成。
+
+        单条正文超过 `user_log_body_chars`（默认 2000）时截断：生图 payload、LLM 响应
+        之类的原始 dump 曾让单行涨到数 MB，日志随即失去可读性。
+        """
         if not session_id:
             return
         try:
@@ -497,6 +625,7 @@ class ServiceStateMixin:
         except Exception:
             stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         body = (message or "").replace("\r", "").replace("\n", " ⏎ ").strip()
+        body = self._clip_log_body(body)
         if str(tag or "").upper() == "ERROR":
             self._write_error_log_line(stamp, session_id, body)
         if not self._user_log_enabled():
@@ -510,6 +639,19 @@ class ServiceStateMixin:
                 f.write(line + "\n")
         except Exception:
             logger.debug("user log write failed", exc_info=True)
+
+    def _log_body_char_limit(self) -> int:
+        """单条日志正文上限；<=0 表示不截断。"""
+        try:
+            return int(self.config.get("user_log_body_chars", 2000) or 0)
+        except (TypeError, ValueError):
+            return 2000
+
+    def _clip_log_body(self, body: str) -> str:
+        limit = self._log_body_char_limit()
+        if limit <= 0 or len(body) <= limit:
+            return body
+        return f"{body[:limit]} …（已截断 {len(body) - limit} 字）"
 
     def _write_error_log_line(self, stamp: str, session_id: str, body: str) -> None:
         """把 ERROR 镜像到全局错误日志，便于 Web 错误页直接读取完整请求/返回。"""

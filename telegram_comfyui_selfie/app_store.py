@@ -793,6 +793,38 @@ class AppStateStore(ImportStoreMixin):
             conn.commit()
         return cur.rowcount > 0
 
+    def upsert_model_channel(self, user_id: str, channel_id: str, data: dict[str, Any]):
+        """用户私有渠道：只保存该用户自己的端点与密钥，覆盖同名全局渠道。"""
+        with closing(self._connect()) as conn:
+            conn.execute(
+                """
+                INSERT INTO user_model_channels(user_id, channel_id, data, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, channel_id) DO UPDATE SET
+                    data = excluded.data,
+                    updated_at = excluded.updated_at
+                """,
+                (str(user_id), str(channel_id), _json_dumps(data), _now()),
+            )
+            conn.commit()
+
+    def list_model_channels(self, user_id: str) -> dict[str, dict[str, Any]]:
+        with closing(self._connect()) as conn:
+            rows = conn.execute(
+                "SELECT channel_id, data FROM user_model_channels WHERE user_id = ? ORDER BY channel_id",
+                (str(user_id),),
+            ).fetchall()
+        return {row["channel_id"]: _json_loads(row["data"], {}) for row in rows}
+
+    def delete_model_channel(self, user_id: str, channel_id: str) -> bool:
+        with closing(self._connect()) as conn:
+            cur = conn.execute(
+                "DELETE FROM user_model_channels WHERE user_id = ? AND channel_id = ?",
+                (str(user_id), str(channel_id)),
+            )
+            conn.commit()
+        return cur.rowcount > 0
+
     def get_user_model_settings(self, user_id: str) -> dict[str, Any]:
         with closing(self._connect()) as conn:
             row = conn.execute(
@@ -1099,6 +1131,7 @@ class AppStateStore(ImportStoreMixin):
                         "world_profiles",
                         "web_credentials",
                         "model_profiles",
+                        "user_model_channels",
                         "user_model_settings",
                     ):
                         cursor = conn.execute(

@@ -3104,7 +3104,10 @@ class SchedulerRuntimeMixin:
                        if isinstance(r, dict) and float(r.get("ts") or 0) >= now - 7 * 86400]
             session_schema.set_push_diagnostics(state, (records + [entry])[-256:])
             self._save_session_state(session_id, state)
-            self._ulog(session_id, "PUSH_METRICS", json.dumps(entry, ensure_ascii=False, separators=(",", ":")))
+            # 指标 JSON 只进 payload 日志；活动日志已有可读的 PUSH 决策行。
+            payload_log = getattr(self, "_ulog_payload", None)
+            if payload_log:
+                payload_log(session_id, "PUSH_METRICS", json.dumps(entry, ensure_ascii=False, separators=(",", ":")))
         except Exception:
             logger.warning("push diagnostic persistence failed", exc_info=True)
 

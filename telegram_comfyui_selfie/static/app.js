@@ -997,12 +997,42 @@ function modelApiUrl(path = "/api/models") {
 
 // 角色管理异步操作实现在 character_ui.js。
 
+// 模型下拉统一显示「品牌 + 型号 + 来源」；来源从 profile 所属渠道推导，换渠道后标签自动跟随。
+function profileChannelLabel(profile, channels) {
+  const channelId = String((profile || {}).channel || "");
+  if (!channelId) return "";
+  const channel = (channels || {})[channelId] || {};
+  return String(channel.name || channel.provider || channelId);
+}
+
+function profileOptionLabel(profile, id, channels) {
+  const profile_ = profile || {};
+  const base = String(profile_.name || profile_.model || id || "");
+  const source = profileChannelLabel(profile_, channels);
+  return escapeHtml(source ? `${base} · ${source}` : base);
+}
+
+function profileOptionTitle(profile, id, channels) {
+  const profile_ = profile || {};
+  const parts = [String(id || "")];
+  if (profile_.channel) parts.push(`渠道 ${profile_.channel}`);
+  else if (profile_.model) parts.push(String(profile_.model));
+  if (profile_.provider_only) parts.push(`仅 ${profile_.provider_only}`);
+  return escapeHtml(parts.filter(Boolean).join(" · "));
+}
+
+function modelProfileOption(profile, id, channels) {
+  return `<option value="${escapeHtml(id)}" title="${profileOptionTitle(profile, id, channels)}">${profileOptionLabel(profile, id, channels)}</option>`;
+}
+
 function syncConfigGlobalProfileSelects() {
   const profiles = state.globalProfiles || {};
-  const options = Object.keys(profiles).sort((a, b) => a.localeCompare(b)).map(id => {
-    const profile = profiles[id] || {};
-    return `<option value="${escapeHtml(id)}">${escapeHtml(id)} · ${escapeHtml(profile.name || profile.model || "")}</option>`;
-  }).join("");
+  const channels = state.channels || {};
+  const options = Object.keys(profiles).sort((a, b) => {
+    const labelA = (profiles[a] || {}).name || a;
+    const labelB = (profiles[b] || {}).name || b;
+    return labelA.localeCompare(labelB);
+  }).map(id => modelProfileOption(profiles[id], id, channels)).join("");
   for (const key of ["default_chat_model_profile", "default_fast_model_profile", "default_vision_model_profile"]) {
     const select = document.querySelector(`#config-form select[name="${key}"]`);
     if (!select) continue;
@@ -1038,7 +1068,7 @@ function syncThinkingCapabilityOptions(selectEl, locked, blockedValues) {
   selectEl.title = locked ? KIMI_K27_THINKING_HINT : "";
 }
 
-async function loadGlobalModels({ selectedProfileId = "", data = null } = {}) {
+async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = "", data = null } = {}) {
   const box = $("#global-model-manager");
   if (!box || state.auth?.role !== "admin") return;
   const modelData = data || await api("/api/models");
@@ -1046,21 +1076,76 @@ async function loadGlobalModels({ selectedProfileId = "", data = null } = {}) {
   const availableGlobalModels = Array.isArray(modelData.available_global_models)
     ? modelData.available_global_models
     : [];
+  const channels = modelData.channels || {};
   state.globalProfiles = globalProfiles;
+  state.channels = channels;
   state.profiles = { ...globalProfiles, ...(state.userProfiles || {}) };
   syncConfigGlobalProfileSelects();
 
-  const profileOptions = Object.keys(globalProfiles).sort((a, b) => a.localeCompare(b)).map(id => {
-    const profile = globalProfiles[id] || {};
-    return `<option value="${escapeHtml(id)}">${escapeHtml(id)} · ${escapeHtml(profile.name || profile.model || "")}</option>`;
+  const providerPresets = Array.isArray(modelData.provider_presets) && modelData.provider_presets.length
+    ? modelData.provider_presets
+    : [{ id: "custom", name: "自定义", base_url: "" }];
+  const profileOptions = Object.keys(globalProfiles).sort((a, b) => {
+    const labelA = String((globalProfiles[a] || {}).name || a);
+    const labelB = String((globalProfiles[b] || {}).name || b);
+    return labelA.localeCompare(labelB);
+  }).map(id => modelProfileOption(globalProfiles[id], id, channels)).join("");
+  const channelOptions = Object.keys(channels).sort((a, b) => {
+    const labelA = String((channels[a] || {}).name || a);
+    const labelB = String((channels[b] || {}).name || b);
+    return labelA.localeCompare(labelB);
+  }).map(id => {
+    const channel = channels[id] || {};
+    const keyState = channel.api_key ? "已配置密钥" : "未配置密钥";
+    return `<option value="${escapeHtml(id)}">${escapeHtml(channel.name || id)} · ${escapeHtml(channel.base_url || "")} · ${keyState}</option>`;
+  }).join("");
+  const providerOptions = providerPresets.map(item => {
+    const preset = item || {};
+    const suffix = preset.base_url ? ` · ${preset.base_url}` : "";
+    return `<option value="${escapeHtml(preset.id || "")}">${escapeHtml(preset.name || preset.id || "自定义")}${escapeHtml(suffix)}</option>`;
   }).join("");
   const modelCatalogId = "available-global-model-list";
-  const modelCatalogOptions = availableGlobalModels.map(item => {
-    const source = item.source_profile_id ? `来源 ${item.source_profile_id}` : "启动时发现";
-    return `<option value="${escapeHtml(item.id || "")}" label="${escapeHtml(`${source} · ${item.api_base || ""}`)}"></option>`;
-  }).join("");
+  const channelModels = modelData.channel_models || {};
+  const renderModelCatalog = () => {
+    const datalist = document.getElementById(modelCatalogId);
+    if (!datalist) return;
+    const channelId = form.elements.channel.value;
+    const label = channelId ? `${(channels[channelId] || {}).name || channelId} 渠道模型` : "";
+    const ids = channelId
+      ? (channelModels[channelId] || [])
+      : availableGlobalModels.map(item => (item || {}).id || "");
+    datalist.innerHTML = ids.filter(Boolean).map(id =>
+      `<option value="${escapeHtml(id)}" label="${escapeHtml(label)}"></option>`
+    ).join("");
+  };
 
   box.innerHTML = `
+    <div class="model-channel-manager">
+      <div class="global-model-toolbar">
+        <label>选择已有渠道
+          <select id="model-channel-select">
+            <option value="">新建渠道</option>
+            ${channelOptions}
+          </select>
+        </label>
+        <button id="model-channel-new" class="btn" type="button">新建渠道</button>
+        <span class="muted">已配置 ${Object.keys(channels).length} 个渠道；改一次 Base URL 或 API Key，该渠道下所有模型同时生效</span>
+      </div>
+      <form id="model-channel-form" class="global-model-form">
+        <div class="global-model-form-grid">
+          <label>供应商<select name="provider">${providerOptions}</select></label>
+          <label>渠道 ID<input name="channel_id" placeholder="openrouter" autocomplete="off" required></label>
+          <label>渠道名称<input name="name" placeholder="OpenRouter" autocomplete="off"></label>
+          <label>Base URL<input name="base_url" placeholder="https://openrouter.ai/api/v1" autocomplete="off" required></label>
+          <label>API Key<input name="api_key" type="password" placeholder="填写新密钥；编辑时留空保留" autocomplete="new-password"></label>
+        </div>
+        <div class="form-actions global-model-actions">
+          <button id="model-channel-save" class="btn primary" type="submit">新建渠道</button>
+          <button id="model-channel-delete" class="btn danger" type="button" disabled>删除渠道</button>
+        </div>
+        <p class="muted">渠道是端点与密钥的单一来源：模型 profile 只选渠道 + 填模型名。选供应商会带入默认 Base URL（例如 OpenRouter 为 https://openrouter.ai/api/v1），换 key 或换网关只需改渠道一处。API Key 永不回显，编辑时留空即保留；仍被模型引用的渠道不能删除。</p>
+      </form>
+    </div>
     <div class="global-model-toolbar">
       <label>选择已有全局 profile
         <select id="global-model-profile-select">
@@ -1073,11 +1158,16 @@ async function loadGlobalModels({ selectedProfileId = "", data = null } = {}) {
     </div>
     <form id="global-model-profile-form" class="global-model-form">
       <div class="global-model-form-grid">
-        <label>Profile ID<input name="profile_id" placeholder="opencode-kimi" autocomplete="off" required></label>
-        <label>显示名称<input name="name" placeholder="OpenCode Kimi" autocomplete="off"></label>
+        <label>Profile ID<input name="profile_id" placeholder="glm-5.2" autocomplete="off" required></label>
+        <label>显示名称<input name="name" placeholder="GLM 5.2" autocomplete="off"></label>
+        <label>渠道<select name="channel">
+          <option value="">不使用渠道（自定义 Base URL）</option>
+          ${channelOptions}
+        </select></label>
         <label>Base URL<input name="base_url" placeholder="https://api.example.com/v1 或完整 /chat/completions URL" autocomplete="off" required></label>
         <label>API Key<input name="api_key" type="password" placeholder="填写新密钥；编辑时留空保留" autocomplete="new-password"></label>
-        <label>模型名<input name="model" list="${modelCatalogId}" placeholder="kimi-k2.5" autocomplete="off" required></label>
+        <label>模型名<input name="model" list="${modelCatalogId}" placeholder="从渠道模型中选择或手填" autocomplete="off" required></label>
+        <label>路由锁定<input name="provider_only" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
         <label>最大 tokens<input name="max_tokens" type="number" min="1" step="1" inputmode="numeric" placeholder="可选"></label>
         <label>超时秒数<input name="timeout" type="number" min="1" step="1" inputmode="numeric" placeholder="可选"></label>
         <label>默认思考 Effort<select name="thinking_effort">
@@ -1085,12 +1175,12 @@ async function loadGlobalModels({ selectedProfileId = "", data = null } = {}) {
           ${thinkingEffortOptions()}
         </select></label>
       </div>
-      <datalist id="${modelCatalogId}">${modelCatalogOptions}</datalist>
+      <datalist id="${modelCatalogId}"></datalist>
       <div class="form-actions global-model-actions">
         <button id="global-model-save" class="btn primary" type="submit">添加全局模型</button>
         <button id="global-model-delete" class="btn danger" type="button" disabled>删除全局模型</button>
       </div>
-      <p class="muted">从“模型名”的候选列表选择启动时发现的模型，可自动带入来源 Base URL，并安全复用同端点已有全局 profile 的密钥。默认思考 Effort 会随该 profile 生效，但用户级思考设置仍有更高优先级。DeepSeek V4 实际区分“思考开关”和 effort；OpenCode Go 的 Kimi K2.7 Code 不允许 none，实测 minimal、low、medium、high、xhigh、max 均可请求；Kimi K3 原生档位为 low、high、max。兼容端点可能忽略思考参数，首页模型测试显示的实际返回长度才是最终结果。API Key 永远不会回显；编辑时留空即可保留。</p>
+      <p class="muted">选择渠道后 Base URL 与 API Key 由渠道提供，模型名候选也随即收窄为该渠道启动时发现的模型（仍可手填）；只有不使用渠道时才需要手填 Base URL 与密钥。路由锁定会以 provider.only 把请求固定到指定上游端点（OpenRouter 例：deepinfra/fp8）。默认思考 Effort 会随该 profile 生效，但用户级思考设置仍有更高优先级。DeepSeek V4 实际区分“思考开关”和 effort；Kimi K2.7 Code 不允许 none，实测 minimal、low、medium、high、xhigh、max 均可请求；Kimi K3 原生档位为 low、high、max。兼容端点可能忽略思考参数，首页模型测试显示的实际返回长度才是最终结果。API Key 永远不会回显；编辑时留空即可保留。</p>
     </form>
   `;
 
@@ -1104,6 +1194,126 @@ async function loadGlobalModels({ selectedProfileId = "", data = null } = {}) {
     syncThinkingCapabilityOptions(form.elements.thinking_effort, isKimiK27Model(modelInput.value), ["none"]);
   };
 
+  const channelForm = $("#model-channel-form");
+  const channelSelect = $("#model-channel-select");
+  const channelIdInput = channelForm.elements.channel_id;
+  const channelKeyInput = channelForm.elements.api_key;
+  const channelSaveButton = $("#model-channel-save");
+  const channelDeleteButton = $("#model-channel-delete");
+
+  const applyProviderPreset = () => {
+    const preset = providerPresets.find(item => String(item.id || "") === channelForm.elements.provider.value) || {};
+    if (preset.base_url && !channelForm.elements.base_url.value.trim()) {
+      channelForm.elements.base_url.value = preset.base_url;
+    }
+    if (preset.name && !channelForm.elements.name.value.trim()) {
+      channelForm.elements.name.value = preset.name;
+    }
+    if (!channelForm.dataset.editingChannelId && preset.id && preset.id !== "custom" && !channelIdInput.value.trim()) {
+      channelIdInput.value = preset.id;
+    }
+  };
+
+  const showChannel = channelId => {
+    channelForm.reset();
+    delete channelForm.dataset.editingChannelId;
+    channelIdInput.readOnly = false;
+    channelDeleteButton.disabled = true;
+    channelSaveButton.textContent = "新建渠道";
+    channelKeyInput.placeholder = "填写新密钥";
+    const channel = channels[channelId];
+    if (!channel) {
+      applyProviderPreset();
+      return;
+    }
+    channelForm.dataset.editingChannelId = channelId;
+    channelIdInput.value = channelId;
+    channelIdInput.readOnly = true;
+    channelForm.elements.provider.value = channel.provider || "";
+    channelForm.elements.name.value = channel.name || "";
+    channelForm.elements.base_url.value = channel.base_url || "";
+    channelKeyInput.value = "";
+    channelKeyInput.placeholder = channel.api_key ? "已配置；留空保留原密钥" : "尚未配置 API Key";
+    channelSaveButton.textContent = "保存渠道修改";
+    channelDeleteButton.disabled = false;
+  };
+
+  channelForm.elements.provider.onchange = applyProviderPreset;
+  channelSelect.onchange = () => showChannel(channelSelect.value);
+  $("#model-channel-new").onclick = () => {
+    channelSelect.value = "";
+    showChannel("");
+    channelIdInput.focus();
+  };
+  channelForm.onsubmit = async event => {
+    event.preventDefault();
+    const values = formValues(channelForm);
+    const channelId = (values.channel_id || "").trim();
+    const baseUrl = (values.base_url || "").trim();
+    if (!channelId) return toast("请填写渠道 ID", "error");
+    if (!baseUrl) return toast("请填写渠道 Base URL", "error");
+    const wasEditing = Boolean(channelForm.dataset.editingChannelId);
+    if (!wasEditing && channels[channelId]) {
+      return toast("该渠道 ID 已存在，请先从上方下拉框选择后再修改", "error");
+    }
+    const body = {
+      _scope: "global",
+      provider: (values.provider || "").trim(),
+      name: (values.name || "").trim(),
+      base_url: baseUrl,
+    };
+    const apiKey = (values.api_key || "").trim();
+    if (apiKey) body.api_key = apiKey;
+    setBusy(channelSaveButton, true);
+    try {
+      await api(`/api/model-channels/${encodeURIComponent(channelId)}`, { method: "POST", body });
+      await loadGlobalModels({
+        selectedChannelId: channelId,
+        selectedProfileId: form.dataset.editingProfileId || "",
+      });
+      toast(wasEditing ? "渠道已更新" : "渠道已添加");
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      setBusy(channelSaveButton, false);
+    }
+  };
+  channelDeleteButton.onclick = async () => {
+    const channelId = channelForm.dataset.editingChannelId || "";
+    if (!channelId) return;
+    if (!window.confirm(`确认删除渠道「${channelId}」？`)) return;
+    setBusy(channelDeleteButton, true);
+    try {
+      await api(`/api/model-channels/${encodeURIComponent(channelId)}?scope=global`, { method: "DELETE" });
+      await loadGlobalModels({ selectedProfileId: form.dataset.editingProfileId || "" });
+      toast("渠道已删除");
+    } catch (err) {
+      toast(err.message, "error");
+    } finally {
+      setBusy(channelDeleteButton, false);
+    }
+  };
+
+  const syncProfileChannel = () => {
+    const channelId = form.elements.channel.value;
+    const hasChannel = Boolean(channelId);
+    form.elements.base_url.disabled = hasChannel;
+    form.elements.api_key.disabled = hasChannel;
+    form.elements.base_url.required = !hasChannel;
+    if (hasChannel) {
+      form.elements.base_url.value = "";
+      form.elements.base_url.placeholder = `由渠道 ${channelId} 提供`;
+      form.elements.api_key.value = "";
+      form.elements.api_key.placeholder = `由渠道 ${channelId} 提供`;
+    } else {
+      form.elements.base_url.placeholder = "https://api.example.com/v1 或完整 /chat/completions URL";
+      form.elements.api_key.placeholder = "填写新密钥；编辑时留空保留";
+    }
+    // 模型名候选跟随渠道：选定渠道后下拉只列该渠道启动时发现的模型。
+    renderModelCatalog();
+  };
+  form.elements.channel.onchange = syncProfileChannel;
+
   const showProfile = profileId => {
     form.reset();
     delete form.dataset.catalogSourceProfileId;
@@ -1114,21 +1324,24 @@ async function loadGlobalModels({ selectedProfileId = "", data = null } = {}) {
     deleteButton.disabled = true;
     const profile = globalProfiles[profileId];
     if (!profile) {
+      syncProfileChannel();
       syncGlobalThinkingCapability();
       return;
     }
     form.dataset.editingProfileId = profileId;
     profileIdInput.value = profileId;
     profileIdInput.readOnly = true;
-    for (const key of ["name", "base_url", "model", "max_tokens", "timeout", "thinking_effort"]) {
+    for (const key of ["name", "base_url", "model", "max_tokens", "timeout", "thinking_effort", "provider_only"]) {
       form.elements[key].value = profile[key] ?? "";
     }
+    form.elements.channel.value = profile.channel || "";
     form.elements.api_key.value = "";
     form.elements.api_key.placeholder = profile.api_key
       ? "已配置；留空保留原密钥"
       : "尚未配置 API Key";
     saveButton.textContent = "保存全局模型修改";
     deleteButton.disabled = false;
+    syncProfileChannel();
     syncGlobalThinkingCapability();
   };
 
@@ -1163,18 +1376,30 @@ async function loadGlobalModels({ selectedProfileId = "", data = null } = {}) {
       return toast("该全局 Profile ID 已存在，请先从上方下拉框选择后再修改", "error");
     }
     const body = { _scope: "global" };
-    for (const key of ["name", "base_url", "model", "max_tokens", "timeout", "thinking_effort"]) {
+    const channelId = (values.channel || "").trim();
+    if (channelId) body.channel = channelId;
+    for (const key of ["name", "model", "max_tokens", "timeout", "thinking_effort", "provider_only"]) {
       body[key] = (values[key] || "").trim();
     }
-    const apiKey = (values.api_key || "").trim();
-    if (apiKey) body.api_key = apiKey;
+    if (!channelId) {
+      const baseUrl = (values.base_url || "").trim();
+      if (!baseUrl) return toast("请选择渠道或填写 Base URL", "error");
+      body.base_url = baseUrl;
+      const apiKey = (values.api_key || "").trim();
+      if (apiKey) body.api_key = apiKey;
+    } else {
+      delete form.dataset.catalogSourceProfileId;
+    }
     if (form.dataset.catalogSourceProfileId) {
       body._catalog_source_profile_id = form.dataset.catalogSourceProfileId;
     }
     setBusy(saveButton, true);
     try {
       await api(`/api/models/${encodeURIComponent(profileId)}`, { method: "POST", body });
-      await loadGlobalModels({ selectedProfileId: profileId });
+      await loadGlobalModels({
+        selectedProfileId: profileId,
+        selectedChannelId: channelForm.dataset.editingChannelId || channelSelect.value || "",
+      });
       toast(wasEditing ? "全局模型配置已更新" : "全局模型配置已添加");
     } catch (err) {
       toast(err.message, "error");
@@ -1204,6 +1429,12 @@ async function loadGlobalModels({ selectedProfileId = "", data = null } = {}) {
   } else {
     showProfile("");
   }
+  if (selectedChannelId && channels[selectedChannelId]) {
+    channelSelect.value = selectedChannelId;
+    showChannel(selectedChannelId);
+  } else {
+    showChannel("");
+  }
 }
 
 async function loadModels() {
@@ -1218,10 +1449,39 @@ async function loadModels() {
   const visionDisabledProfileId = data.vision_disabled_profile_id || "__disabled__";
   const ids = Object.keys(allProfiles).filter(id => id !== visionDisabledProfileId);
   const settings = data.settings || {};
+  const globalChannels = data.channels || {};
+  const userChannels = data.user_channels || {};
+  const channelRows = {};
+  for (const [channelId, channel] of Object.entries(globalChannels)) {
+    channelRows[channelId] = { ...(channel || {}), owned: false };
+  }
+  for (const [channelId, channel] of Object.entries(userChannels)) {
+    channelRows[channelId] = { ...(channel || {}), owned: true };
+  }
+  const channelIds = Object.keys(channelRows).sort((a, b) => {
+    const labelA = String(channelRows[a].name || a);
+    const labelB = String(channelRows[b].name || b);
+    return labelA.localeCompare(labelB);
+  });
+  const channelSelectOptions = channelIds.map(channelId => {
+    const channel = channelRows[channelId] || {};
+    const keyState = channel.api_key
+      ? (channel.owned ? "我的密钥已配置" : "管理员已配置密钥")
+      : (channel.owned ? "未配置密钥" : "未配置密钥（使用管理员密钥）");
+    return `<option value="${escapeHtml(channelId)}">${escapeHtml(channel.name || channelId)} · ${escapeHtml(channel.base_url || "")} · ${keyState}</option>`;
+  }).join("");
+  const providerPresets = Array.isArray(data.provider_presets) && data.provider_presets.length
+    ? data.provider_presets
+    : [{ id: "custom", name: "自定义", base_url: "" }];
+  const providerOptions = providerPresets.map(item => {
+    const preset = item || {};
+    const suffix = preset.base_url ? ` · ${preset.base_url}` : "";
+    return `<option value="${escapeHtml(preset.id || "")}">${escapeHtml(preset.name || preset.id || "自定义")}${escapeHtml(suffix)}</option>`;
+  }).join("");
   const options = ids.map(id => {
     const p = allProfiles[id] || {};
     const scope = userProfiles[id] ? "私有" : "全局";
-    return `<option value="${escapeHtml(id)}">${escapeHtml(id)} · ${escapeHtml(p.name || p.model || "")} · ${scope}</option>`;
+    return `<option value="${escapeHtml(id)}" title="${profileOptionTitle(p, id, channelRows)} · ${scope}">${profileOptionLabel(p, id, channelRows)}</option>`;
   }).join("");
   const resolved = data.resolved || {};
   const resolvedText = key => {
@@ -1263,14 +1523,34 @@ async function loadModels() {
     <form id="model-profile-form" class="inline-manager-form">
       <label>私有 Profile ID<input name="profile_id" placeholder="my-chat-model" autocomplete="off"></label>
       <label>显示名称<input name="name" placeholder="DeepSeek V4 Pro" autocomplete="off"></label>
+      <label>渠道<select name="channel">
+        <option value="">不使用渠道（自定义 Base URL）</option>
+        ${channelSelectOptions}
+      </select></label>
       <label>Base URL<input name="base_url" placeholder="https://api.example.com/v1" autocomplete="off"></label>
       <label>API Key<input name="api_key" type="password" placeholder="留空保留旧密钥" autocomplete="new-password"></label>
-      <label>模型名<input name="model" placeholder="deepseek-chat" autocomplete="off"></label>
+      <label>模型名<input name="model" list="user-model-catalog" placeholder="从渠道模型中选择或手填" autocomplete="off"></label>
+      <label>路由锁定<input name="provider_only" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
       <label>最大 tokens<input name="max_tokens" type="number" min="1" step="1" inputmode="decimal" placeholder="可选"></label>
       <label>超时秒数<input name="timeout" type="number" min="1" step="1" inputmode="decimal" placeholder="可选"></label>
+      <datalist id="user-model-catalog"></datalist>
       <button class="btn" type="submit">保存私有模型 profile</button>
       <button id="delete-model-profile" class="btn danger" type="button">删除私有 profile</button>
-      <p class="muted">这里只管理当前用户的私有 profile；管理员请到“设置 → 全局模型配置”维护全局 profile。API Key 保存空值或 ******** 时会保留旧密钥。对话与视觉选择解析到同一 API Base 和模型名时，用户发送或显式引用的图片会直接进入对话模型；否则先由视觉模型转成文字描述。</p>
+      <p class="muted">这里只管理当前用户的私有 profile；管理员请到“设置 → 全局模型配置”维护全局 profile。选择渠道后 Base URL 与 API Key 由渠道提供。API Key 保存空值或 ******** 时会保留旧密钥。对话与视觉选择解析到同一 API Base 和模型名时，用户发送或显式引用的图片会直接进入对话模型；否则先由视觉模型转成文字描述。</p>
+    </form>
+    <form id="user-channel-form" class="inline-manager-form">
+      <label>已有渠道<select name="channel_pick">
+        <option value="">新建我的渠道</option>
+        ${channelSelectOptions}
+      </select></label>
+      <label>供应商<select name="provider">${providerOptions}</select></label>
+      <label>渠道 ID<input name="channel_id" placeholder="openrouter" autocomplete="off"></label>
+      <label>渠道名称<input name="name" placeholder="OpenRouter" autocomplete="off"></label>
+      <label>Base URL<input name="base_url" placeholder="https://openrouter.ai/api/v1" autocomplete="off"></label>
+      <label>我的 API Key<input name="api_key" type="password" placeholder="留空保留；填自己的密钥即覆盖管理员密钥" autocomplete="new-password"></label>
+      <button class="btn" type="submit">保存我的渠道</button>
+      <button id="delete-user-channel" class="btn danger" type="button">删除我的渠道</button>
+      <p class="muted">渠道统一保存 Base URL 与 API Key：给渠道填上自己的密钥后，该渠道下你选用的所有模型都走你的密钥；删除自己的渠道即回退为管理员配置。留空 Base URL 时沿用同名全局渠道。</p>
     </form>
   `;
   box.querySelector("[name=chat_profile_id]").value = settings.chat_profile_id || "";
@@ -1303,7 +1583,32 @@ async function loadModels() {
     await loadModels();
     toast("模型设置已保存");
   };
-  $("#model-profile-form").onsubmit = async event => {
+  const privateForm = $("#model-profile-form");
+  const privateChannelSelect = privateForm.elements.channel;
+  const syncPrivateChannel = () => {
+    const channelId = privateChannelSelect.value;
+    const hasChannel = Boolean(channelId);
+    privateForm.elements.base_url.disabled = hasChannel;
+    privateForm.elements.api_key.disabled = hasChannel;
+    if (hasChannel) {
+      privateForm.elements.base_url.value = "";
+      privateForm.elements.base_url.placeholder = `由渠道 ${channelId} 提供`;
+      privateForm.elements.api_key.value = "";
+      privateForm.elements.api_key.placeholder = `由渠道 ${channelId} 提供（可留空）`;
+    } else {
+      privateForm.elements.base_url.placeholder = "https://api.example.com/v1";
+      privateForm.elements.api_key.placeholder = "留空保留旧密钥";
+    }
+    // 选定渠道后用该渠道发现的模型填充模型名候选。
+    const datalist = document.getElementById("user-model-catalog");
+    if (datalist) {
+      const ids = hasChannel ? (channelModels[channelId] || []) : [];
+      datalist.innerHTML = ids.map(id => `<option value="${escapeHtml(id)}" label="渠道模型"></option>`).join("");
+    }
+  };
+  privateChannelSelect.onchange = syncPrivateChannel;
+  syncPrivateChannel();
+  privateForm.onsubmit = async event => {
     event.preventDefault();
     const values = formValues(event.currentTarget);
     const profileId = (values.profile_id || "").trim();
@@ -1312,13 +1617,94 @@ async function loadModels() {
       return;
     }
     const body = {};
-    ["name", "base_url", "api_key", "model", "max_tokens", "timeout"].forEach(key => {
+    const channelId = (values.channel || "").trim();
+    if (channelId) body.channel = channelId;
+    ["name", "model", "max_tokens", "timeout", "provider_only"].forEach(key => {
       const value = (values[key] || "").trim();
       if (value) body[key] = value;
     });
+    if (!channelId) {
+      ["base_url", "api_key"].forEach(key => {
+        const value = (values[key] || "").trim();
+        if (value) body[key] = value;
+      });
+    }
     await api(modelApiUrl(`/api/models/${encodeURIComponent(profileId)}`), { method: "POST", body });
     await loadModels();
     toast("模型 profile 已保存");
+  };
+  const userChannelForm = $("#user-channel-form");
+  const userChannelPick = userChannelForm.elements.channel_pick;
+  const userChannelIdInput = userChannelForm.elements.channel_id;
+  const userChannelDeleteButton = $("#delete-user-channel");
+  const applyUserProviderPreset = () => {
+    const preset = providerPresets.find(item => String(item.id || "") === userChannelForm.elements.provider.value) || {};
+    if (preset.base_url && !userChannelForm.elements.base_url.value.trim()) {
+      userChannelForm.elements.base_url.value = preset.base_url;
+    }
+    if (preset.name && !userChannelForm.elements.name.value.trim()) {
+      userChannelForm.elements.name.value = preset.name;
+    }
+    if (preset.id && preset.id !== "custom" && !userChannelIdInput.value.trim()) {
+      userChannelIdInput.value = preset.id;
+    }
+  };
+  userChannelForm.elements.provider.onchange = applyUserProviderPreset;
+  userChannelPick.onchange = () => {
+    const channelId = userChannelPick.value;
+    const channel = channelRows[channelId];
+    userChannelForm.reset();
+    delete userChannelForm.dataset.editingChannelId;
+    userChannelDeleteButton.disabled = true;
+    if (!channel) {
+      applyUserProviderPreset();
+      return;
+    }
+    userChannelForm.dataset.editingChannelId = channelId;
+    userChannelPick.value = channelId;
+    userChannelIdInput.value = channelId;
+    userChannelForm.elements.provider.value = channel.provider || "";
+    userChannelForm.elements.name.value = channel.name || "";
+    userChannelForm.elements.base_url.value = channel.base_url || "";
+    userChannelForm.elements.api_key.placeholder = channel.owned && channel.api_key
+      ? "已配置我的密钥；留空保留"
+      : "填自己的密钥即覆盖管理员密钥";
+    userChannelDeleteButton.disabled = !channel.owned;
+  };
+  userChannelForm.onsubmit = async event => {
+    event.preventDefault();
+    const values = formValues(event.currentTarget);
+    const channelId = (values.channel_id || "").trim();
+    if (!channelId) return toast("请填写渠道 ID", "error");
+    if (!(values.base_url || "").trim() && !channelRows[channelId]) {
+      return toast("新建渠道请填写 Base URL", "error");
+    }
+    const body = { _scope: "user" };
+    ["provider", "name", "base_url"].forEach(key => {
+      const value = (values[key] || "").trim();
+      if (value) body[key] = value;
+    });
+    const apiKey = (values.api_key || "").trim();
+    if (apiKey) body.api_key = apiKey;
+    try {
+      await api(`/api/model-channels/${encodeURIComponent(channelId)}`, { method: "POST", body });
+      await loadModels();
+      toast("我的渠道已保存");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
+  userChannelDeleteButton.onclick = async () => {
+    const channelId = userChannelForm.dataset.editingChannelId || "";
+    if (!channelId) return toast("请先选择要删除的渠道", "error");
+    if (!window.confirm(`确认删除我的渠道「${channelId}」？删除后回退为管理员配置的渠道。`)) return;
+    try {
+      await api(`/api/model-channels/${encodeURIComponent(channelId)}?scope=user`, { method: "DELETE" });
+      await loadModels();
+      toast("我的渠道已删除");
+    } catch (err) {
+      toast(err.message, "error");
+    }
   };
   $("#delete-model-profile").onclick = async event => {
     const form = event.currentTarget.closest("form");
