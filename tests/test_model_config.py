@@ -917,6 +917,56 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_global_model_profile_normalizes_provider_routing(self):
+        """WebUI 保存全局 profile 时规范化路由字段：去空白去重，空值即删除。"""
+        from telegram_comfyui_selfie.webui_models import api_save_model_profile
+
+        async def run():
+            svc = self.make_service()
+            svc.config["model_channels"] = {
+                "openrouter": {
+                    "name": "OpenRouter",
+                    "provider": "openrouter",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "api_key": "OR_CHANNEL_KEY",
+                },
+            }
+            svc.config["global_model_profiles"] = {}
+
+            response = await api_save_model_profile(JsonRequest(
+                svc,
+                {
+                    "_scope": "global",
+                    "name": "MiMo",
+                    "channel": "openrouter",
+                    "model": "xiaomi/mimo-v2.6-pro",
+                    "provider_order": " deepinfra/fp8 , gmicloud ",
+                    "provider_only": "",
+                },
+                match_info={"profile_id": "mimo-v2.6-pro"},
+            ))
+            self.assertTrue(json.loads(response.text)["ok"])
+            saved = svc.config["global_model_profiles"]["mimo-v2.6-pro"]
+            self.assertEqual(saved["provider_order"], "deepinfra/fp8,gmicloud")
+            self.assertNotIn("provider_only", saved)
+            self.assertNotIn("provider_allow_fallbacks", saved)
+
+            cleared = await api_save_model_profile(JsonRequest(
+                svc,
+                {
+                    "_scope": "global",
+                    "name": "MiMo",
+                    "channel": "openrouter",
+                    "model": "xiaomi/mimo-v2.6-pro",
+                    "provider_order": "",
+                },
+                match_info={"profile_id": "mimo-v2.6-pro"},
+            ))
+            self.assertTrue(json.loads(cleared.text)["ok"])
+            self.assertNotIn("provider_order", svc.config["global_model_profiles"]["mimo-v2.6-pro"])
+
+        asyncio.run(run())
+
     def test_channel_supplies_endpoint_and_provider_only_reaches_request_body(self):
         """渠道提供端点与密钥；profile 的 provider_only 落到请求体的 provider.only。"""
         from telegram_comfyui_selfie import llm_runtime
@@ -986,6 +1036,85 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
             self.assertEqual(captured["json"]["provider"], {"only": ["deepinfra/fp8"]})
             self.assertEqual(llm_runtime._normalize_provider_only(""), [])
             self.assertEqual(llm_runtime._normalize_provider_only("a/b, c/d"), ["a/b", "c/d"])
+
+        asyncio.run(run())
+
+    def test_provider_order_reaches_request_body_with_fallbacks_always_allowed(self):
+        """provider_order 落成 provider.order 并固定允许回退；未声明时不带 provider 字段。"""
+        from telegram_comfyui_selfie import llm_runtime
+
+        async def run():
+            svc = self.make_service()
+            svc.config["model_channels"] = {
+                "openrouter": {
+                    "name": "OpenRouter",
+                    "provider": "openrouter",
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "api_key": "OR_CHANNEL_KEY",
+                },
+            }
+            svc.config["global_model_profiles"] = {
+                "mimo-v2.6-pro": {
+                    "name": "MiMo v2.6 Pro · OR",
+                    "channel": "openrouter",
+                    "model": "xiaomi/mimo-v2.6-pro",
+                    "provider_order": "deepinfra/fp8, gmicloud",
+                },
+                "mimo-v2.6-flash": {
+                    "name": "MiMo v2.6 Flash · OR",
+                    "channel": "openrouter",
+                    "model": "xiaomi/mimo-v2.6-flash",
+                },
+            }
+
+            captured = {}
+
+            class Response:
+                status = 200
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+            class Session:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, *args):
+                    return False
+
+                def post(self, url, **kwargs):
+                    captured["json"] = kwargs.get("json")
+                    return Response()
+
+            output = {"choices": [{"message": {"content": "ok"}}], "usage": {}}
+            for profile_id in ("mimo-v2.6-pro", "mimo-v2.6-flash"):
+                svc.config["default_chat_model_profile"] = profile_id
+                captured.clear()
+                with patch("telegram_comfyui_selfie.llm_runtime.aiohttp.ClientSession", Session), \
+                     patch("telegram_comfyui_selfie.llm_runtime.read_limited_json", AsyncMock(return_value=output)), \
+                     patch("telegram_comfyui_selfie.llm_runtime.read_limited_text", AsyncMock(return_value="")):
+                    await svc._call_llm_messages(
+                        [{"role": "user", "content": "hi"}],
+                        purpose="chat",
+                        tag="provider-order-test",
+                        session_id="telegram:1",
+                    )
+                if profile_id == "mimo-v2.6-pro":
+                    self.assertEqual(
+                        captured["json"]["provider"],
+                        {"order": ["deepinfra/fp8", "gmicloud"], "allow_fallbacks": True},
+                    )
+                else:
+                    self.assertNotIn("provider", captured["json"])
+
+            self.assertEqual(llm_runtime._normalize_provider_order("  "), [])
+            self.assertEqual(llm_runtime._normalize_provider_order(["a/b", "a/b", " c/d "]), ["a/b", "c/d"])
 
         asyncio.run(run())
 

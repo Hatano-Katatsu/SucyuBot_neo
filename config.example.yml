@@ -118,8 +118,8 @@ models:
       thinking_fixed: true
       thinking_control: "param_always"
       thinking_effort: "low"
-      # provider.only：把该模型的请求固定到指定上游端点。
-      provider_only: "deepinfra/fp8"
+      # provider.order：优先该上游端点，不可用（含上游 429）时按 allow_fallbacks 回退到其他供应商。
+      provider_order: "deepinfra/fp8"
     mimo-v2.6-flash:
       name: "MiMo v2.6 Flash"
       channel: "openrouter"

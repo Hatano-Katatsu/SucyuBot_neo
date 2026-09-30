@@ -88,15 +88,12 @@ def _openai_models_url(value: Any) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
 
 
-# 单次请求最多锁定的上游端点数量，避免 profile 里塞入超长路由串。
-MAX_PROVIDER_ONLY_ENTRIES = 8
+# 单次请求最多声明的上游端点数量，避免 profile 里塞入超长路由串。
+MAX_PROVIDER_ROUTE_ENTRIES = 8
 
 
-def _normalize_provider_only(value: Any) -> list[str]:
-    """解析 profile 的 provider_only（OpenRouter provider.only 路由锁定）。
-
-    支持逗号分隔字符串与字符串列表，例如 "deepinfra/fp8"。
-    """
+def _normalize_provider_route_entries(value: Any) -> list[str]:
+    """解析逗号分隔字符串或字符串列表形式的上游端点声明。"""
     if isinstance(value, (list, tuple, set)):
         raw_items = [str(item) for item in value]
     else:
@@ -106,9 +103,29 @@ def _normalize_provider_only(value: Any) -> list[str]:
         name = item.strip()
         if name and name not in picked:
             picked.append(name)
-        if len(picked) >= MAX_PROVIDER_ONLY_ENTRIES:
+        if len(picked) >= MAX_PROVIDER_ROUTE_ENTRIES:
             break
     return picked
+
+
+def _normalize_provider_only(value: Any) -> list[str]:
+    """解析 profile 的 provider_only（OpenRouter provider.only 硬白名单）。
+
+    支持逗号分隔字符串与字符串列表，例如 "deepinfra/fp8"。白名单是硬约束：
+    名单内端点全部不可用时网关直接报错，不会溢出到其他供应商（实测 OpenRouter
+    对 provider.only 的无效名单返回 404，allow_fallbacks=true 也不会救回）。
+    想要“优先某供应商但仍可回退”必须用 provider_order。
+    """
+    return _normalize_provider_route_entries(value)
+
+
+def _normalize_provider_order(value: Any) -> list[str]:
+    """解析 profile 的 provider_order（OpenRouter provider.order 优先顺序）。
+
+    只声明优先级：列表内端点优先，全部不可用（含上游 429）时回退到其他供应商
+    （路由请求固定带 allow_fallbacks=true），是 MiMo 等易被单一上游限流模型的推荐用法。
+    """
+    return _normalize_provider_route_entries(value)
 
 
 # 思考文本泄漏清洗：只处理显式的思考标签 <thinking>/<reasoning>/<analysis>/<think>。
@@ -586,6 +603,7 @@ class LLMRuntimeMixin:
             "timeout": profile.get("timeout") or 120,
             "thinking_control": thinking_control,
             "provider_only": profile.get("provider_only") or "",
+            "provider_order": profile.get("provider_order") or "",
         }
 
     def _record_llm_usage_from_response(
@@ -1065,11 +1083,20 @@ class LLMRuntimeMixin:
             body["tools"] = tools
         if tool_choice is not None:
             body["tool_choice"] = tool_choice
+        provider_body: dict[str, Any] = {}
         provider_only = _normalize_provider_only(resolved.get("provider_only"))
         if provider_only:
-            # OpenRouter 等聚合网关：provider.only 把本次请求锁定到指定上游端点
-            # （如 deepinfra/fp8），避免被路由到质量不稳定的供应商。
-            body["provider"] = {"only": provider_only}
+            # OpenRouter 等聚合网关：provider.only 是硬白名单，只允许这些上游端点
+            # （如 deepinfra/fp8），名单内端点不可用时不会回退到其他供应商。
+            provider_body["only"] = provider_only
+        provider_order = _normalize_provider_order(resolved.get("provider_order"))
+        if provider_order:
+            # provider.order 只声明优先顺序：列表内端点优先，全部不可用（含上游 429）
+            # 时回退到其他供应商，避免单一上游限流打断整条链路。
+            provider_body["order"] = provider_order
+            provider_body["allow_fallbacks"] = True
+        if provider_body:
+            body["provider"] = provider_body
         request_messages = messages
         if purpose not in {"chat", "vision"}:
             vision_resolved = self._resolved_llm_config("vision", session_id)

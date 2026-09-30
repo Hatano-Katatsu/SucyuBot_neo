@@ -15,7 +15,7 @@ from .animaflow_runtime import (
     inspect_animaflow_workflow,
 )
 from .encounter_runtime import normalize_cross_world_encounter_strength
-from .llm_runtime import VISION_PROFILE_DISABLED_ID, _normalize_openai_api_base, _normalize_provider_only
+from .llm_runtime import VISION_PROFILE_DISABLED_ID, _normalize_openai_api_base, _normalize_provider_only, _normalize_provider_order
 from .model_channels import (
     build_channel_payload,
     normalize_channel_id,
@@ -119,6 +119,23 @@ def merge_model_profile_secrets(new_profile: dict[str, Any], old_profile: dict[s
             else:
                 merged.pop(key, None)
     return merged
+
+
+def normalize_profile_provider_routing(payload: dict[str, Any]) -> None:
+    """原地规范化 profile 的上游路由字段。
+
+    `provider_only`（硬白名单）与 `provider_order`（优先顺序、允许回退）都写成逗号分隔字符串。
+    供应商回退不对外暴露配置：`provider_order` 的请求固定带 allow_fallbacks=true。
+    """
+    for key, normalizer in (
+        ("provider_only", _normalize_provider_only),
+        ("provider_order", _normalize_provider_order),
+    ):
+        entries = normalizer(payload.get(key))
+        if entries:
+            payload[key] = ",".join(entries)
+        else:
+            payload.pop(key, None)
 
 
 def validate_model_profile_thinking(profile: dict[str, Any]) -> None:
@@ -462,11 +479,7 @@ async def api_save_model_profile(request: web.Request):
                     payload.pop(key, None)
             else:
                 payload.pop("channel", None)
-            provider_only = _normalize_provider_only(payload.get("provider_only"))
-            if provider_only:
-                payload["provider_only"] = ",".join(provider_only)
-            else:
-                payload.pop("provider_only", None)
+            normalize_profile_provider_routing(payload)
             try:
                 validate_model_profile_thinking(payload)
             except ValueError as exc:
@@ -511,11 +524,7 @@ async def api_save_model_profile(request: web.Request):
             payload.pop(key, None)
     else:
         payload.pop("channel", None)
-    provider_only = _normalize_provider_only(payload.get("provider_only"))
-    if provider_only:
-        payload["provider_only"] = ",".join(provider_only)
-    else:
-        payload.pop("provider_only", None)
+    normalize_profile_provider_routing(payload)
     effective_base_url = str(payload.get("base_url") or "").strip()
     if not effective_base_url and channel_id:
         channel_entry = user_channels.get(channel_id) or global_channels.get(channel_id) or {}

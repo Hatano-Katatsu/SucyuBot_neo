@@ -325,7 +325,7 @@ GLOBAL_MODEL_PROFILES = {
         "thinking_fixed": True,
         "thinking_control": "param_always",
         "thinking_effort": "low",
-        "provider_only": "deepinfra/fp8",
+        "provider_order": "deepinfra/fp8",
     },
     "mimo-v2.6-flash": {
         "name": "MiMo v2.6 Flash",

@@ -1017,6 +1017,7 @@ function profileOptionTitle(profile, id, channels) {
   const parts = [String(id || "")];
   if (profile_.channel) parts.push(`渠道 ${profile_.channel}`);
   else if (profile_.model) parts.push(String(profile_.model));
+  if (profile_.provider_order) parts.push(`优先 ${profile_.provider_order}`);
   if (profile_.provider_only) parts.push(`仅 ${profile_.provider_only}`);
   return escapeHtml(parts.filter(Boolean).join(" · "));
 }
@@ -1167,6 +1168,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
         <label>Base URL<input name="base_url" placeholder="https://api.example.com/v1 或完整 /chat/completions URL" autocomplete="off" required></label>
         <label>API Key<input name="api_key" type="password" placeholder="填写新密钥；编辑时留空保留" autocomplete="new-password"></label>
         <label>模型名<input name="model" list="${modelCatalogId}" placeholder="从渠道模型中选择或手填" autocomplete="off" required></label>
+        <label>路由优先<input name="provider_order" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
         <label>路由锁定<input name="provider_only" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
         <label>最大 tokens<input name="max_tokens" type="number" min="1" step="1" inputmode="numeric" placeholder="可选，下限 8192"></label>
         <label>超时秒数<input name="timeout" type="number" min="1" step="1" inputmode="numeric" placeholder="可选"></label>
@@ -1180,7 +1182,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
         <button id="global-model-save" class="btn primary" type="submit">添加全局模型</button>
         <button id="global-model-delete" class="btn danger" type="button" disabled>删除全局模型</button>
       </div>
-      <p class="muted">选择渠道后 Base URL 与 API Key 由渠道提供，模型名候选也随即收窄为该渠道启动时发现的模型（仍可手填）；只有不使用渠道时才需要手填 Base URL 与密钥。路由锁定会以 provider.only 把请求固定到指定上游端点（OpenRouter 例：deepinfra/fp8）。默认思考 Effort 会随该 profile 生效，但用户级思考设置仍有更高优先级。DeepSeek V4 实际区分“思考开关”和 effort；Kimi K2.7 Code 不允许 none，实测 minimal、low、medium、high、xhigh、max 均可请求；Kimi K3 原生档位为 low、high、max。兼容端点可能忽略思考参数，首页模型测试显示的实际返回长度才是最终结果。API Key 永远不会回显；编辑时留空即可保留。</p>
+      <p class="muted">选择渠道后 Base URL 与 API Key 由渠道提供，模型名候选也随即收窄为该渠道启动时发现的模型（仍可手填）；只有不使用渠道时才需要手填 Base URL 与密钥。路由优先（provider.order）只声明顺序，首选上游不可用时（含上游 429 限流）会自动回退到其他供应商，适合 MiMo 这类单一上游容易被限流的模型；路由锁定（provider.only）是硬白名单，名单内端点全部不可用时请求直接失败、不会回退。默认思考 Effort 会随该 profile 生效，但用户级思考设置仍有更高优先级。DeepSeek V4 实际区分“思考开关”和 effort；Kimi K2.7 Code 不允许 none，实测 minimal、low、medium、high、xhigh、max 均可请求；Kimi K3 原生档位为 low、high、max。兼容端点可能忽略思考参数，首页模型测试显示的实际返回长度才是最终结果。API Key 永远不会回显；编辑时留空即可保留。</p>
     </form>
   `;
 
@@ -1331,7 +1333,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
     form.dataset.editingProfileId = profileId;
     profileIdInput.value = profileId;
     profileIdInput.readOnly = true;
-    for (const key of ["name", "base_url", "model", "max_tokens", "timeout", "thinking_effort", "provider_only"]) {
+    for (const key of ["name", "base_url", "model", "max_tokens", "timeout", "thinking_effort", "provider_order", "provider_only"]) {
       form.elements[key].value = profile[key] ?? "";
     }
     form.elements.channel.value = profile.channel || "";
@@ -1378,7 +1380,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
     const body = { _scope: "global" };
     const channelId = (values.channel || "").trim();
     if (channelId) body.channel = channelId;
-    for (const key of ["name", "model", "max_tokens", "timeout", "thinking_effort", "provider_only"]) {
+    for (const key of ["name", "model", "max_tokens", "timeout", "thinking_effort", "provider_order", "provider_only"]) {
       body[key] = (values[key] || "").trim();
     }
     if (!channelId) {
@@ -1530,13 +1532,14 @@ async function loadModels() {
       <label>Base URL<input name="base_url" placeholder="https://api.example.com/v1" autocomplete="off"></label>
       <label>API Key<input name="api_key" type="password" placeholder="留空保留旧密钥" autocomplete="new-password"></label>
       <label>模型名<input name="model" list="user-model-catalog" placeholder="从渠道模型中选择或手填" autocomplete="off"></label>
+      <label>路由优先<input name="provider_order" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
       <label>路由锁定<input name="provider_only" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
       <label>最大 tokens<input name="max_tokens" type="number" min="1" step="1" inputmode="decimal" placeholder="可选，下限 8192"></label>
       <label>超时秒数<input name="timeout" type="number" min="1" step="1" inputmode="decimal" placeholder="可选"></label>
       <datalist id="user-model-catalog"></datalist>
       <button class="btn" type="submit">保存私有模型 profile</button>
       <button id="delete-model-profile" class="btn danger" type="button">删除私有 profile</button>
-      <p class="muted">这里只管理当前用户的私有 profile；管理员请到“设置 → 全局模型配置”维护全局 profile。选择渠道后 Base URL 与 API Key 由渠道提供。API Key 保存空值或 ******** 时会保留旧密钥。对话与视觉选择解析到同一 API Base 和模型名时，用户发送或显式引用的图片会直接进入对话模型；否则先由视觉模型转成文字描述。</p>
+      <p class="muted">这里只管理当前用户的私有 profile；管理员请到“设置 → 全局模型配置”维护全局 profile。选择渠道后 Base URL 与 API Key 由渠道提供。路由优先（provider.order）只声明顺序，首选上游不可用时自动回退到其他供应商；路由锁定（provider.only）是硬白名单，名单内端点全部不可用时请求直接失败。API Key 保存空值或 ******** 时会保留旧密钥。对话与视觉选择解析到同一 API Base 和模型名时，用户发送或显式引用的图片会直接进入对话模型；否则先由视觉模型转成文字描述。</p>
     </form>
     <form id="user-channel-form" class="inline-manager-form">
       <label>已有渠道<select name="channel_pick">
@@ -1619,7 +1622,7 @@ async function loadModels() {
     const body = {};
     const channelId = (values.channel || "").trim();
     if (channelId) body.channel = channelId;
-    ["name", "model", "max_tokens", "timeout", "provider_only"].forEach(key => {
+    ["name", "model", "max_tokens", "timeout", "provider_order", "provider_only"].forEach(key => {
       const value = (values[key] || "").trim();
       if (value) body[key] = value;
     });
