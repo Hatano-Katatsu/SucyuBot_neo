@@ -33,6 +33,7 @@ from .image_planning import (
     scene_implies_mirror_selfie,
 )
 from .http_limits import read_limited_json, response_limit
+from .llm_runtime import LLM_MAX_TOKENS_FLOOR
 
 logger = logging.getLogger(__name__)
 
@@ -735,7 +736,7 @@ class SchedulerRuntimeMixin:
                     purpose=purpose,
                     disable_thinking=True,
                     session_id=session_id,
-                    max_tokens=1400,
+                    max_tokens=LLM_MAX_TOKENS_FLOOR,
                 )
             except Exception as exc:
                 last_error = exc
@@ -2024,7 +2025,7 @@ class SchedulerRuntimeMixin:
         # 与角色历史提要同一失败模式：来源对话最长可达 dream_source_hard_limit_chars，
         # 且强制思考的聊天模型会让 disable_thinking 失效，profile 默认额度/超时内跑不完。
         try:
-            diary_max_tokens = max(1024, int(self.config.get("dream_diary_max_tokens", "25600") or 25600))
+            diary_max_tokens = max(LLM_MAX_TOKENS_FLOOR, int(self.config.get("dream_diary_max_tokens", "25600") or 25600))
         except (TypeError, ValueError):
             diary_max_tokens = 25600
         try:
@@ -2337,7 +2338,7 @@ class SchedulerRuntimeMixin:
         diary_text = "\n\n".join(f"[{d.get('diary_date')}]\n{d.get('content','')}" for d in (diaries or []))
         user = f"Recent diaries:\n{diary_text or 'none'}\n\nCheckpoint:\n{checkpoint or 'none'}\n\nEditable memories for this pass:\n{mem_text or 'none'}"
         try:
-            summarize_max_tokens = max(1024, int(self.config.get("dream_memory_summarize_max_tokens", "8192") or 8192))
+            summarize_max_tokens = max(LLM_MAX_TOKENS_FLOOR, int(self.config.get("dream_memory_summarize_max_tokens", "8192") or 8192))
         except (TypeError, ValueError):
             summarize_max_tokens = 8192
         try:
@@ -2478,7 +2479,7 @@ class SchedulerRuntimeMixin:
         # 思考长度不可预测，预算给足总量；正文长度由提示词目标字数和 hard_limit 兜底，
         # 不依赖 max_tokens 截断（截断只会得到半截摘要，反而更糟）。
         try:
-            summary_max_tokens = max(1024, int(self.config.get("character_history_summary_max_tokens", "25600") or 25600))
+            summary_max_tokens = max(LLM_MAX_TOKENS_FLOOR, int(self.config.get("character_history_summary_max_tokens", "25600") or 25600))
         except (TypeError, ValueError):
             summary_max_tokens = 25600
         try:

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from . import session_schema
+from .llm_runtime import LLM_MAX_TOKENS_FLOOR
 from .world_runtime import PLACE_TYPES
 
 logger = logging.getLogger(__name__)
@@ -942,7 +943,7 @@ class LifePlanMixin:
                     purpose=purpose,
                     disable_thinking=True if purpose == "chat" else None,
                     session_id=session_id,
-                    max_tokens=6144,
+                    max_tokens=LLM_MAX_TOKENS_FLOOR,
                 )
             except Exception as exc:
                 last_exc = exc

@@ -30,6 +30,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from . import session_schema
+from .llm_runtime import LLM_MAX_TOKENS_FLOOR
 from .world_runtime import PLACE_TYPES
 
 logger = logging.getLogger(__name__)
@@ -279,7 +280,7 @@ class EncounterRuntimeMixin:
                 tag="encounter_trigger",
                 purpose=purpose,
                 session_id=decision_session_id,
-                max_tokens=240,
+                max_tokens=LLM_MAX_TOKENS_FLOOR,
             )
             parsed = self._parse_llm_json(raw)
             if not isinstance(parsed, dict):
@@ -1092,7 +1093,7 @@ class EncounterRuntimeMixin:
                     tag="local_character_interaction",
                     purpose=purpose,
                     session_id=session_id,
-                    max_tokens=1200,
+                    max_tokens=LLM_MAX_TOKENS_FLOOR,
                 )
                 parsed = self._parse_llm_json(raw)
                 break

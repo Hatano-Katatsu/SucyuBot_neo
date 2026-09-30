@@ -4412,7 +4412,7 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
             self.assertEqual(svc._call_llm.await_count, 2)
             first_call, retry_call = svc._call_llm.await_args_list
             self.assertTrue(first_call.kwargs["disable_thinking"])
-            self.assertEqual(first_call.kwargs["max_tokens"], 1400)
+            self.assertEqual(first_call.kwargs["max_tokens"], 8192)
             self.assertEqual(retry_call.kwargs["tag"], "push_web_topic_pool_json_retry")
             self.assertEqual(retry_call.kwargs["temp"], 0.1)
             self.assertIn("上一次回答不是有效 JSON", retry_call.args[1])
@@ -10213,17 +10213,19 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_thinking_request_uses_profile_budget_as_small_body_target_floor(self):
+    def test_llm_request_max_tokens_never_drops_below_floor(self):
+        """小额度只作正文目标；思考与正文共享预算，请求总预算不得低于下限。"""
         svc = self.make_service()
         resolved = {"thinking": True, "max_tokens": "4096"}
 
-        self.assertEqual(svc._llm_request_max_tokens(resolved, 600), 4096)
+        self.assertEqual(svc._llm_request_max_tokens(resolved, 600), 8192)
         self.assertEqual(svc._llm_request_max_tokens(resolved, 8192), 8192)
-        self.assertEqual(svc._llm_request_max_tokens(resolved, None), 4096)
+        self.assertEqual(svc._llm_request_max_tokens(resolved, None), 8192)
         self.assertEqual(
             svc._llm_request_max_tokens({"thinking": False, "max_tokens": "4096"}, 600),
-            600,
+            8192,
         )
+        self.assertEqual(svc._llm_request_max_tokens(resolved, 16384), 16384)
 
     def test_call_llm_retries_empty_length_response_with_larger_total_budget(self):
         async def run():
@@ -10257,8 +10259,9 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
 
             self.assertEqual(text, '{"topic_mode":"independent"}')
             self.assertEqual(svc._call_llm_messages.await_count, 2)
+            # 业务小额度只作为正文目标向下传，实际请求预算由 _llm_request_max_tokens 抬到下限。
             self.assertEqual(svc._call_llm_messages.await_args_list[0].kwargs["max_tokens"], 600)
-            self.assertEqual(svc._call_llm_messages.await_args_list[1].kwargs["max_tokens"], 8192)
+            self.assertEqual(svc._call_llm_messages.await_args_list[1].kwargs["max_tokens"], 16384)
             svc._record_llm_error_log.assert_not_called()
 
         asyncio.run(run())
@@ -11903,7 +11906,7 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
             sid = "telegram:1"
             key = svc._context_character_key(sid)
             svc.config["user_log_enabled"] = False
-            svc.config["character_history_summary_max_tokens"] = "7000"
+            svc.config["character_history_summary_max_tokens"] = "12000"
             svc.config["character_history_summary_timeout_seconds"] = "300"
             svc.has_llm_config = lambda purpose, session_id="": purpose in ("chat", "image")
             captured = {}
@@ -11921,9 +11924,29 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
                 [{"diary_date": "2026-08-18", "content": "今天发生了一件重要的事。"}],
             )
 
-            self.assertEqual(captured.get("max_tokens"), 7000)
+            self.assertEqual(captured.get("max_tokens"), 12000)
             self.assertEqual(captured.get("timeout"), 300.0)
             self.assertTrue(captured.get("disable_thinking"))
+
+            # 低于下限的配置值被抬到 8192：小额度不够强制思考的模型跑完。
+            low_svc = self.make_service()
+            low_svc.config["user_log_enabled"] = False
+            low_svc.config["character_history_summary_max_tokens"] = "7000"
+            low_svc.has_llm_config = lambda purpose, session_id="": purpose in ("chat", "image")
+            low_captured = {}
+
+            async def fake_low_call_llm(system, user, **kwargs):
+                low_captured.update(kwargs)
+                return "关系/剧情惯性：无明显变化。"
+
+            low_svc._call_llm = fake_low_call_llm
+            low_svc._ulog = lambda session_id, kind, text: None
+            await low_svc._generate_character_history_summary(
+                sid,
+                low_svc._context_character_key(sid),
+                [{"diary_date": "2026-08-18", "content": "今天发生了一件重要的事。"}],
+            )
+            self.assertEqual(low_captured.get("max_tokens"), 8192)
 
             # 默认档位：思考长度不可预测，总预算必须给足，不能退回 profile 的小额度。
             default_svc = self.make_service()

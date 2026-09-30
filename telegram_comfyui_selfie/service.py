@@ -38,7 +38,7 @@ from .chat_context import ChatContextMixin
 from .commands import CommandHandlersMixin
 from .git_update import GitUpdateMixin
 from .life_plan import LifePlanMixin
-from .llm_runtime import LLMRuntimeMixin, _looks_like_llm_thinking, _strip_llm_thinking_prefixes
+from .llm_runtime import LLMRuntimeMixin, LLM_MAX_TOKENS_FLOOR, _looks_like_llm_thinking, _strip_llm_thinking_prefixes
 from .memory_policy import MemoryPolicyMixin
 from .process_restart import ProcessRestartMixin
 from .scheduler_runtime import SchedulerRuntimeMixin
@@ -1397,7 +1397,7 @@ class TelegramComfyUIService(
                 purpose="image",
                 session_id=session_id,
                 disable_thinking=True,
-                max_tokens=1536,
+                max_tokens=LLM_MAX_TOKENS_FLOOR,
             )
         except Exception as exc:
             # 思考模型只输出 reasoning（通常 finish_reason=length）或接口异常时，

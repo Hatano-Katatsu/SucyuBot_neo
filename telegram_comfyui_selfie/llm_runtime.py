@@ -192,6 +192,11 @@ def llm_message_text_metrics(message: dict[str, Any] | None) -> dict[str, Any]:
 _BASE64_DATA_URL_RE = re.compile(r"data:[^;,]+;base64,[A-Za-z0-9+/=]+")
 _BARE_BASE64_RE = re.compile(r"[A-Za-z0-9+/]{256,}={0,2}")
 
+# 所有 LLM 请求的总生成预算下限。Chat Completions 的思考与正文共享 max_tokens，
+# 部分兼容端点还会强制思考（关闭参数不生效），小额度会被 reasoning 全部吃光并返回
+# 空正文 + finish_reason=length。业务调用传入的小额度只作正文目标，实际请求预算不低于此处。
+LLM_MAX_TOKENS_FLOOR = 8192
+
 _SIMPLE_LLM_CACHE_ANCHORS: dict[str, str] = {
     "roleplay-image-plan": (
         "Stable prefix for roleplay-image-plan v1.\n"
@@ -577,7 +582,7 @@ class LLMRuntimeMixin:
             "api_base": _normalize_openai_api_base(api_base),
             "api_key": api_key,
             "model": model,
-            "max_tokens": profile.get("max_tokens") or self._get_llm_value(purpose, "max_tokens", "4096") or "4096",
+            "max_tokens": profile.get("max_tokens") or self._get_llm_value(purpose, "max_tokens", str(LLM_MAX_TOKENS_FLOOR)) or str(LLM_MAX_TOKENS_FLOOR),
             "timeout": profile.get("timeout") or 120,
             "thinking_control": thinking_control,
             "provider_only": profile.get("provider_only") or "",
@@ -914,7 +919,7 @@ class LLMRuntimeMixin:
         return bool(value)
 
     @staticmethod
-    def _positive_max_tokens(value: Any, default: int = 4096) -> int:
+    def _positive_max_tokens(value: Any, default: int = LLM_MAX_TOKENS_FLOOR) -> int:
         try:
             return max(1, int(value))
         except (TypeError, ValueError):
@@ -924,13 +929,17 @@ class LLMRuntimeMixin:
         """计算 API 的总生成预算。
 
         Chat Completions 没有“只限制正文、不限制思考”的通用参数；思考与正文共享
-        max_tokens。业务调用传入的小额度因此只作为正文目标，思考开启时请求总预算
-        至少使用模型 Profile 的 max_tokens，避免思考先耗尽额度而没有正式回答。
+        max_tokens，且部分兼容端点会强制思考。业务调用传入的小额度因此只作为正文目标，
+        实际请求预算以 LLM_MAX_TOKENS_FLOOR 为下限，思考开启时至少使用模型 Profile 的
+        max_tokens，避免思考先耗尽额度而没有正式回答。
         """
-        profile_budget = self._positive_max_tokens(resolved.get("max_tokens"), 4096)
+        profile_budget = max(
+            self._positive_max_tokens(resolved.get("max_tokens"), LLM_MAX_TOKENS_FLOOR),
+            LLM_MAX_TOKENS_FLOOR,
+        )
         if requested is None:
             return profile_budget
-        requested_budget = self._positive_max_tokens(requested, profile_budget)
+        requested_budget = max(self._positive_max_tokens(requested, profile_budget), LLM_MAX_TOKENS_FLOOR)
         if resolved.get("thinking"):
             return max(requested_budget, profile_budget)
         return requested_budget

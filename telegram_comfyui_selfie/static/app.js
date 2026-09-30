@@ -79,7 +79,7 @@ const configSections = [
     ["default_vision_model_profile", "默认视觉模型 profile", "model_select"],
     ["photo_caption_wait_seconds", "纯图片等待配文秒数", "number"],
     ["chat_reply_length", "回复长度", "select:,简短,适中,详细"],
-    ["chat_llm_max_tokens", "模型总生成预算（思考与正文共用）", "text"],
+    ["chat_llm_max_tokens", "模型总生成预算（思考与正文共用，下限 8192）", "text"],
     ["llm_sampling_params_enabled", "自定义模型采样参数", "bool"],
     ["chat_llm_temperature", "回复温度", "text", "sampling-detail"],
     ["chat_llm_top_p", "回复 top_p（核采样，砍胡话尾巴，留空不下发）", "text", "sampling-detail"],
@@ -1168,7 +1168,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
         <label>API Key<input name="api_key" type="password" placeholder="填写新密钥；编辑时留空保留" autocomplete="new-password"></label>
         <label>模型名<input name="model" list="${modelCatalogId}" placeholder="从渠道模型中选择或手填" autocomplete="off" required></label>
         <label>路由锁定<input name="provider_only" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
-        <label>最大 tokens<input name="max_tokens" type="number" min="1" step="1" inputmode="numeric" placeholder="可选"></label>
+        <label>最大 tokens<input name="max_tokens" type="number" min="1" step="1" inputmode="numeric" placeholder="可选，下限 8192"></label>
         <label>超时秒数<input name="timeout" type="number" min="1" step="1" inputmode="numeric" placeholder="可选"></label>
         <label>默认思考 Effort<select name="thinking_effort">
           <option value="">不指定（沿用模型开关）</option>
@@ -1531,7 +1531,7 @@ async function loadModels() {
       <label>API Key<input name="api_key" type="password" placeholder="留空保留旧密钥" autocomplete="new-password"></label>
       <label>模型名<input name="model" list="user-model-catalog" placeholder="从渠道模型中选择或手填" autocomplete="off"></label>
       <label>路由锁定<input name="provider_only" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
-      <label>最大 tokens<input name="max_tokens" type="number" min="1" step="1" inputmode="decimal" placeholder="可选"></label>
+      <label>最大 tokens<input name="max_tokens" type="number" min="1" step="1" inputmode="decimal" placeholder="可选，下限 8192"></label>
       <label>超时秒数<input name="timeout" type="number" min="1" step="1" inputmode="decimal" placeholder="可选"></label>
       <datalist id="user-model-catalog"></datalist>
       <button class="btn" type="submit">保存私有模型 profile</button>
