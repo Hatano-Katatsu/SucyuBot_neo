@@ -364,6 +364,26 @@ nav { display: flex; flex-direction: column; }
   padding-bottom: 0;
 }
 
+/* 顶栏与 check-grid 的按钮同样需要统一盒模型。
+   全局未设 box-sizing: border-box，.btn 的 min-height 作用于 content-box，
+   叠加 padding: 5px 11px 与 1px 边框后总高约 42px；
+   而 .icon-btn（height: 30px; padding: 0）只有 32px。
+   两者并排时出现约 10px 的上下错位。 */
+.top-actions .btn,
+.top-actions .icon-btn {
+  box-sizing: border-box;
+  height: 32px;
+  min-height: 32px;
+  align-self: center;
+}
+
+.check-grid .btn {
+  box-sizing: border-box;
+  height: 34px;
+  min-height: 34px;
+  align-self: stretch;
+}
+
 .top-actions { flex: 0 0 auto; }
 
 .button-row select { width: auto; max-width: 200px; }
