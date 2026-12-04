@@ -396,6 +396,7 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
                     "base_url": "https://models.example/v1",
                     "api_key": "secret",
                     "model": "reasoning-model",
+                    "protocol": "gemini",
                     "thinking_effort": "high",
                 },
                 match_info={"profile_id": "effort-model"},
@@ -404,9 +405,11 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
             self.assertTrue(json.loads(response.text)["ok"])
             profile = svc.config["global_model_profiles"]["effort-model"]
             self.assertEqual(profile["thinking_effort"], "high")
+            svc.reload_config_from_disk()
             resolved = svc._resolved_llm_config("chat", "")
             self.assertTrue(resolved["thinking"])
             self.assertEqual(resolved["thinking_effort"], "high")
+            self.assertEqual(resolved["protocol"], "gemini")
 
             svc.config["chat_thinking_enabled"] = "low"
             resolved = svc._resolved_llm_config("chat", "telegram:1")
@@ -429,6 +432,19 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
             self.assertEqual(invalid.status, 400)
             self.assertIn("effort", json.loads(invalid.text)["error"])
             self.assertNotIn("invalid-effort", svc.config["global_model_profiles"])
+
+            response = await api_save_model_profile(JsonRequest(
+                svc, {"protocol": "anthropic", "thinking_effort": "medium", "model": "claude-sonnet-5-5"},
+                match_info={"profile_id": "my-claude"}, web_auth={"role": "user", "user_id": "1"},
+            ))
+            self.assertEqual(response.status, 200)
+            private = svc.app_store.list_model_profiles("1")["my-claude"]
+            self.assertEqual((private["protocol"], private["thinking_effort"]), ("anthropic", "medium"))
+            response = await api_save_model_profile(JsonRequest(
+                svc, {"protocol": "unknown"}, match_info={"profile_id": "my-claude"},
+                web_auth={"role": "user", "user_id": "1"},
+            ))
+            self.assertEqual(response.status, 400)
 
         asyncio.run(run())
 
@@ -651,6 +667,17 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
                     purpose="chat",
                     session_id="telegram:1",
                 )
+                svc.config["global_model_profiles"]["effort"]["thinking_control"] = "effort_off"
+                await svc._call_llm_messages(
+                    [{"role": "user", "content": "hello"}], purpose="chat", session_id="telegram:1",
+                )
+                svc.app_store.update_user_model_settings("1", chat_thinking="medium")
+                await svc._call_llm_messages(
+                    [{"role": "user", "content": "hello"}], purpose="chat", session_id="telegram:1",
+                )
+                await svc._call_llm_messages(
+                    [{"role": "user", "content": "hello"}], purpose="chat", session_id="telegram:1", disable_thinking=True,
+                )
 
             self.assertEqual(captured[0][0], "https://opencode.example/zen/go/v1/chat/completions")
             self.assertEqual(captured[0][1]["reasoning_effort"], "high")
@@ -661,10 +688,109 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
             self.assertEqual(captured[2][1]["thinking"], {"type": "disabled"})
             self.assertEqual(captured[3][1]["reasoning_effort"], "none")
             self.assertNotIn("thinking", captured[3][1])
+            self.assertEqual([body["reasoning_effort"] for _, body in captured[4:]], ["off", "medium", "off"])
+            self.assertTrue(all("thinking" not in body for _, body in captured[4:]))
             resolved = svc._resolved_llm_config("chat", "telegram:1")
             self.assertEqual(resolved["api_base"], "https://opencode.example/zen/go/v1")
 
         asyncio.run(run())
+
+    def test_native_protocols_send_images_and_continue_signed_tool_turns(self):
+        gemini_turn = [
+            {"thought": True, "text": "thinking"},
+            {"functionCall": {"name": "get_color", "args": {"id": "A"}}, "thoughtSignature": "gemini-signature"},
+        ]
+        claude_turn = [
+            {"type": "thinking", "thinking": "thinking", "signature": "claude-signature"},
+            {"type": "tool_use", "id": "toolu_A", "name": "get_color", "input": {"id": "A"}},
+        ]
+        gemini_usage = {"promptTokenCount": 18, "candidatesTokenCount": 2, "thoughtsTokenCount": 3, "cachedContentTokenCount": 5}
+        claude_usage = {"input_tokens": 11, "output_tokens": 5, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 2}
+        tools = [{"type": "function", "function": {"name": "get_color", "parameters": {"type": "object"}}}]
+
+        class FakeSession:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                pass
+
+            def post(self, url, **kwargs):
+                captured.append((url, kwargs["headers"], kwargs["json"]))
+                response = AsyncMock()
+                response.__aenter__.return_value = response
+                response.status = 200
+                response.headers = {}
+                response.content = None
+                response.json.return_value = next(replies)
+                return response
+
+        for protocol, base_url, model, raw, final in (
+            ("gemini", "https://api.teamorouter.com/v1", "gemini-4-hydrogen",
+             {"candidates": [{"content": {"parts": gemini_turn}, "finishReason": "STOP"}], "usageMetadata": gemini_usage},
+             {"candidates": [{"content": {"parts": [{"text": "BLUE"}]}, "finishReason": "STOP"}]}),
+            ("anthropic", "https://api.commandcode.ai/provider", "claude-sonnet-5-5",
+             {"content": claude_turn, "stop_reason": "tool_use", "usage": claude_usage},
+             {"content": [{"type": "text", "text": "BLUE"}], "stop_reason": "end_turn"}),
+        ):
+            with self.subTest(protocol=protocol):
+                svc = self.make_service()
+                svc.config["global_model_profiles"] = {"native": {
+                    "model": model, "base_url": base_url, "api_key": "TEST_KEY",
+                    "protocol": protocol, "thinking_effort": "medium",
+                }}
+                svc.config["default_chat_model_profile"] = "native"
+                captured = []
+                replies = iter([raw, final, final])
+
+                async def run():
+                    messages = [
+                        {"role": "system", "content": "Opening instruction"},
+                        {"role": "user", "content": "Earlier question"},
+                        {"role": "assistant", "content": "Earlier answer"},
+                        {"role": "system", "content": "Current context"},
+                        {"role": "user", "content": [
+                            {"type": "text", "text": "Get the color"},
+                            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+                        ]},
+                    ]
+                    first = await svc._call_llm_messages(messages, tools=tools, tool_choice="auto", purpose="chat")
+                    assistant = first["choices"][0]["message"]
+                    self.assertEqual(assistant["reasoning_content"], "thinking")
+                    self.assertFalse(assistant["content"])
+                    self.assertEqual(first["usage"]["prompt_tokens"], 18)
+                    self.assertEqual(first["usage"]["completion_tokens"], 5)
+                    self.assertEqual(first["usage"]["prompt_tokens_details"]["cached_tokens"], 5)
+                    self.assertEqual(first["choices"][0]["finish_reason"], "tool_calls")
+                    follow_up = await svc._call_llm_messages([*messages, assistant, {
+                        "role": "tool", "tool_call_id": assistant["tool_calls"][0]["id"], "content": "BLUE",
+                    }], purpose="chat")
+                    self.assertEqual(follow_up["choices"][0]["message"]["content"], "BLUE")
+                    await svc._call_llm_messages(messages, purpose="chat", disable_thinking=True)
+
+                with patch("telegram_comfyui_selfie.llm_runtime.aiohttp.ClientSession", side_effect=lambda **kw: FakeSession()):
+                    asyncio.run(run())
+                url, headers, body = captured[0]
+                continuation, off = captured[1][2], captured[2][2]
+                self.assertEqual(headers["Authorization"], "Bearer TEST_KEY")
+                if protocol == "gemini":
+                    self.assertEqual(url, "https://api.teamorouter.com/v1beta/models/gemini-4-hydrogen:generateContent")
+                    self.assertEqual(body["systemInstruction"]["parts"], [{"text": "Opening instruction"}])
+                    self.assertEqual(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "MEDIUM")
+                    self.assertEqual(body["contents"][-1]["parts"][-1]["inlineData"], {"mimeType": "image/png", "data": "AAAA"})
+                    self.assertEqual(continuation["contents"][-2]["parts"], gemini_turn)
+                    self.assertEqual(continuation["contents"][-1]["parts"][0]["functionResponse"], {"name": "get_color", "response": {"output": "BLUE"}})
+                    self.assertEqual(off["generationConfig"]["thinkingConfig"]["thinkingLevel"], "LOW")
+                else:
+                    self.assertEqual(url, "https://api.commandcode.ai/provider/v1/messages")
+                    self.assertEqual(headers["anthropic-version"], "2023-06-01")
+                    self.assertEqual(body["output_config"], {"effort": "medium"})
+                    self.assertNotIn("temperature", body)
+                    self.assertEqual(body["messages"][-1]["content"][-1]["source"]["data"], "AAAA")
+                    self.assertEqual(continuation["messages"][-2]["content"], claude_turn)
+                    self.assertEqual(continuation["messages"][-1]["content"][0]["tool_use_id"], "toolu_A")
+                    self.assertEqual(off["thinking"], {"type": "adaptive"})
+                    self.assertEqual(off["output_config"], {"effort": "low"})
 
     def test_opencode_endpoint_sends_session_header_and_custom_user_agent(self):
         """OpenCode Go 端点必须携带 x-opencode-session 与专属 User-Agent。"""

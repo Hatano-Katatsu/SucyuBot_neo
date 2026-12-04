@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 # 渠道下的所有模型同时换 key 或换网关；profile 只保留 channel + model。
 MODEL_PROVIDER_PRESETS: tuple[dict[str, str], ...] = (
     {"id": "commandcode", "name": "CommandCode", "base_url": "https://api.commandcode.ai/provider/v1"},
+    {"id": "teamorouter", "name": "TeamoRouter", "base_url": "https://api.teamorouter.com/v1beta"},
     {"id": "openrouter", "name": "OpenRouter", "base_url": "https://openrouter.ai/api/v1"},
     {"id": "deepseek", "name": "DeepSeek", "base_url": "https://api.deepseek.com"},
     {"id": "opencode", "name": "OpenCode Go", "base_url": "https://opencode.ai/zen/go/v1"},
@@ -91,6 +92,17 @@ def normalize_channel_api_key(value: Any) -> str:
     return key
 
 
+def normalize_channel_proxy(value: Any) -> str:
+    proxy = str(value or "").strip()
+    if proxy:
+        parsed = urlsplit(proxy)
+        if (parsed.scheme not in {"socks5", "socks4"} or not parsed.hostname or not parsed.port
+                or parsed.username is not None or parsed.password is not None
+                or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
+            raise ValueError("渠道代理须为 socks5://主机:端口 或 socks4://主机:端口")
+    return proxy
+
+
 def build_channel_payload(
     payload: dict[str, Any] | None,
     *,
@@ -114,12 +126,16 @@ def build_channel_payload(
     api_key_raw = data.get("api_key")
     if api_key_raw in (None, "", "********"):
         api_key_raw = previous.get("api_key") or ""
-    return {
+    channel = {
         "name": normalize_channel_name(data.get("name"), fallback=fallback_name),
         "provider": provider,
         "base_url": normalize_channel_base_url(base_url_raw),
         "api_key": normalize_channel_api_key(api_key_raw),
     }
+    proxy = normalize_channel_proxy(data.get("proxy", previous.get("proxy")))
+    if proxy:
+        channel["proxy"] = proxy
+    return channel
 
 
 def normalize_profile_channel(value: Any) -> str:

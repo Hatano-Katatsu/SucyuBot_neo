@@ -2013,6 +2013,7 @@ async def api_test_llm(request: web.Request):
         result.update({
             "profile_id": resolved.get("profile_id") or "",
             "model": resolved.get("model") or "",
+            "protocol": resolved.get("protocol") or "openai",
             "thinking": bool(resolved.get("thinking")),
             "thinking_effort": resolved.get("thinking_effort") or "",
             "thinking_locked": bool(resolved.get("thinking_locked")),

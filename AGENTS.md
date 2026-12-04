@@ -94,7 +94,9 @@ telegram_comfyui_selfie/
 - `_call_llm` / `_call_llm_messages` 接受 `timeout` 覆盖，语义是**只放宽不收紧**：取 profile 超时与传入值的较大者，个别调用不能把 profile 配置的长超时改短。
 - 长文摘要类后台任务（角色历史提要、dream 日记）输入或输出可达上千字，而部分聊天模型强制思考（`thinking_locked`）会让 `disable_thinking=True` 失效，思考与正文共享预算，profile 默认额度/超时内跑不完，表现为 `completion_tokens=0` 的超时。这类任务统一走 `_call_summary_text_llm`：显式放宽 `max_tokens`/`timeout`，并按 chat→fast 回落（与 `_call_memory_json_llm`、`_call_life_plan_json` 同一策略）。任何单一 purpose 的长文后台任务都不应只依赖 chat 模型，否则一个 profile 的思考行为就能让该管线长期停更。思考长度不可预测，预算按总量给足，正文长度由提示词目标字数和各自的字符硬上限约束，不靠 `max_tokens` 截断——截断只会得到半截摘要。
 - `llm_sampling_params_enabled` 是模型采样细节总开关；关闭时所有 LLM 请求省略 temperature、top_p、frequency_penalty 和 presence_penalty，并保留配置值供再次开启，max_tokens、thinking 和工具参数不受影响。WebUI 根据该开关折叠或展开采样参数详情。
-- OpenAI-compatible profile 的 `base_url` 同时接受 API Base 和完整 `/chat/completions` URL，运行时统一规范化。服务启动时仅对带密钥的全局端点并发拉取一次 `/models` 目录并保存在内存中，失败不阻止启动；目录只向管理员 WebUI 暴露，供全局 profile 选型与复用同端点密钥。
+- profile 的 `protocol` 可设为 `openai`（默认，Chat Completions）、`gemini`（原生 GenerateContent）或 `anthropic`（原生 Messages），同一渠道可以混用。`thinking_effort` 按模型能力映射为对应协议的思考参数；Gemini 4 Hydrogen 和 Command Code 的 Claude Sonnet 5.5 的关闭设置降为 `low`。原生工具调用继续请求时保留供应商返回的签名和内容块。管理员可在渠道配置里指定可选 SOCKS 代理。
+- `thinking_control=effort_off` 适用于用 `reasoning_effort=off` 关闭思考的端点。Command Code 的 DeepSeek V4.1 Flash 使用这个协议。快速任务留空跟随 profile，支持关闭的 Flash 模型用 `none`，要求开启思考的 GLM 5.3 Flash 用 `low`。
+- OpenAI-compatible profile 的 `base_url` 同时接受 API Base 和完整 `/chat/completions` URL，运行时统一规范化。服务启动时对带密钥的全局端点并发拉取 `/models` 目录并保存在内存中，失败不阻止启动；完整目录只向管理员 WebUI 暴露，供全局 profile 选型与复用同端点密钥。
 - 思考型模型仅在 content 里输出带 `<thinking>`/`<reasoning>`/`<analysis>` 标签的草稿时，`_call_llm` 才剥离或判为思考泄漏；不做关键词启发式判断。
 - 聊天采样参数只用于真实聊天回复，不传给 checkpoint、dream、memory 等结构化任务。
 - 结构化 LLM JSON 只可对明确位于相邻 token 之间的漏逗号做保守修复；其他损坏必须保持失败并走既有重试/回退。

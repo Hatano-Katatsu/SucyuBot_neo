@@ -88,12 +88,15 @@ def endpoint_identity(url: str) -> str:
 
 def request_observation(body: dict[str, Any], url: str, headers: dict[str, str]) -> dict[str, Any]:
     """只对实际下发的消息/工具/设置取指纹，不把正文、图片或任意请求头复制到 INFO。"""
-    messages = body.get("messages") or []
+    messages = body.get("messages") or body.get("contents") or []
+    system = body.get("systemInstruction") or body.get("system")
+    if system:
+        messages = [{"role": "system", "content": system}, *messages]
     route = headers.get("x-opencode-session")
     return {
         "layout_version": PROMPT_LAYOUT_VERSION,
         "endpoint": endpoint_identity(url),
-        "settings_hash": fingerprint({k: body[k] for k in ("model", "thinking", "reasoning_effort", "enable_thinking", "max_tokens", "temperature", "top_p", "frequency_penalty", "presence_penalty", "tool_choice") if k in body}),
+        "settings_hash": fingerprint({k: body[k] for k in ("model", "thinking", "reasoning_effort", "enable_thinking", "max_tokens", "temperature", "top_p", "frequency_penalty", "presence_penalty", "tool_choice", "output_config", "generationConfig", "toolConfig") if k in body}),
         "tools_hash": fingerprint(body.get("tools")),
         "prompt_hash": fingerprint(messages),
         "message_count": len(messages),

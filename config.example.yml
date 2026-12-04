@@ -52,9 +52,15 @@ models:
   default_fast_model_profile: "deepseek-v4-flash"
   # 留空表示不处理用户图片/引用图片；需要时可指向支持 image_url 的 OpenAI 兼容视觉模型 profile。
   default_vision_model_profile: ""
-  # 渠道是 Base URL 与 API Key 的单一来源，模型 profile 只声明 channel + model。
+  # 渠道统一管理 Base URL、API Key 和可选 SOCKS 代理。模型 profile 可单独选择协议与思考档位。
   # WebUI「设置 → 全局模型配置」可按渠道统一改密钥；留空 api_key 表示未配置。
   model_channels:
+    teamorouter:
+      name: "TeamoRouter"
+      provider: "teamorouter"
+      base_url: "https://api.teamorouter.com/v1beta"
+      api_key: ""
+      proxy: ""  # 可选，例如 socks5://127.0.0.1:7789
     commandcode:
       name: "CommandCode"
       provider: "commandcode"
@@ -70,13 +76,32 @@ models:
       provider: "deepseek"
       base_url: "https://api.deepseek.com"
       api_key: ""
-  # 三模型 thinking 全局默认（三态：空=跟随 profile disable_thinking，true/false=强制）。
+  # 快速任务留空时沿用各模型支持的思考等级。对话和视觉默认使用 medium。
   # 用户可在 WebUI（全局模型配置 / 角色卡页面）覆盖。
-  chat_thinking_enabled: ""
+  chat_thinking_enabled: "medium"
   fast_thinking_enabled: ""
-  vision_thinking_enabled: ""
+  vision_thinking_enabled: "medium"
   photo_caption_wait_seconds: "30"
   global_model_profiles:
+    # protocol 可选 openai（默认）、gemini 或 anthropic。
+    gemini-4-hydrogen:
+      name: "Gemini 4 Hydrogen"
+      channel: "teamorouter"
+      model: "gemini-4-hydrogen"
+      protocol: "gemini"
+      thinking_effort: "medium"
+    claude-haiku-5-5:
+      name: "Claude Haiku 5.5"
+      channel: "commandcode"
+      model: "claude-haiku-5-5"
+      protocol: "anthropic"
+      thinking_effort: "medium"
+    claude-sonnet-5-5:
+      name: "Claude Sonnet 5.5"
+      channel: "commandcode"
+      model: "claude-sonnet-5-5"
+      protocol: "anthropic"
+      thinking_effort: "medium"
     deepseek-v4.1-flash:
       name: "DeepSeek V4.1 Flash"
       channel: "commandcode"
@@ -84,9 +109,10 @@ models:
       timeout: "300"
       max_tokens: ""
       disable_thinking: false
-      thinking_control: "param"
-      thinking_effort: "low"
+      thinking_control: "effort_off"
+      thinking_effort: "none"
     glm-5.2:
+      thinking_effort: "medium"
       name: "GLM 5.2"
       channel: "commandcode"
       model: "zai-org/GLM-5.2"
@@ -117,7 +143,7 @@ models:
       disable_thinking: false
       thinking_fixed: true
       thinking_control: "param_always"
-      thinking_effort: "low"
+      thinking_effort: "medium"
       # provider.order：优先该上游端点，不可用（含上游 429）时按 allow_fallbacks 回退到其他供应商。
       provider_order: "deepinfra/fp8"
     mimo-v2.6-flash:
@@ -126,8 +152,9 @@ models:
       model: "xiaomi/mimo-v2.6-flash"
       max_tokens: ""
       timeout: ""
-      thinking_effort: "low"
+      thinking_effort: "none"
     deepseek-v4-pro:
+      thinking_effort: "medium"
       name: "DeepSeek V4 Pro"
       channel: "deepseek"
       model: "deepseek-v4-pro"
@@ -140,7 +167,7 @@ models:
       thinking_fixed: true
       thinking_control: "param"
       max_tokens: "8192"
-      thinking_effort: ""
+      thinking_effort: "none"
   llm_temperature_scene: "0.95"
   llm_temperature_translate: "0.3"
   llm_temperature_classify: "0.1"

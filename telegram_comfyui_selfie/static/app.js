@@ -1054,6 +1054,12 @@ function thinkingEffortOptions(labelPrefix = "") {
   return THINKING_EFFORT_LEVELS.map(value => `<option value="${value}">${labelPrefix}${value}</option>`).join("");
 }
 
+function modelProtocolOptions() {
+  return `<option value="openai">OpenAI Chat Completions</option>
+    <option value="gemini">Gemini GenerateContent</option>
+    <option value="anthropic">Claude Messages</option>`;
+}
+
 function isKimiK27Model(model) {
   const value = String(model || "").trim().toLowerCase().replaceAll("_", "-");
   return value.includes("kimi-k2.7-code") || value.includes("kimi-k2-7-code") || value.startsWith("kimi-for-coding");
@@ -1139,6 +1145,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
           <label>渠道名称<input name="name" placeholder="OpenRouter" autocomplete="off"></label>
           <label>Base URL<input name="base_url" placeholder="https://openrouter.ai/api/v1" autocomplete="off" required></label>
           <label>API Key<input name="api_key" type="password" placeholder="填写新密钥；编辑时留空保留" autocomplete="new-password"></label>
+          <label>SOCKS 代理<input name="proxy" placeholder="可选，socks5://127.0.0.1:7789" autocomplete="off"></label>
         </div>
         <div class="form-actions global-model-actions">
           <button id="model-channel-save" class="btn primary" type="submit">新建渠道</button>
@@ -1165,9 +1172,10 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
           <option value="">不使用渠道（自定义 Base URL）</option>
           ${channelOptions}
         </select></label>
-        <label>Base URL<input name="base_url" placeholder="https://api.example.com/v1 或完整 /chat/completions URL" autocomplete="off" required></label>
+        <label>Base URL<input name="base_url" placeholder="https://api.example.com/v1" autocomplete="off" required></label>
         <label>API Key<input name="api_key" type="password" placeholder="填写新密钥；编辑时留空保留" autocomplete="new-password"></label>
         <label>模型名<input name="model" list="${modelCatalogId}" placeholder="从渠道模型中选择或手填" autocomplete="off" required></label>
+        <label>API 协议<select name="protocol">${modelProtocolOptions()}</select></label>
         <label>路由优先<input name="provider_order" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
         <label>路由锁定<input name="provider_only" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
         <label>最大 tokens<input name="max_tokens" type="number" min="1" step="1" inputmode="numeric" placeholder="可选，下限 8192"></label>
@@ -1177,6 +1185,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
           ${thinkingEffortOptions()}
         </select></label>
       </div>
+      <p class="field-hint">Gemini 4 Hydrogen 和 Command Code 的 Claude Sonnet 5.5 选 none 时使用最低档 low。</p>
       <datalist id="${modelCatalogId}"></datalist>
       <div class="form-actions global-model-actions">
         <button id="global-model-save" class="btn primary" type="submit">添加全局模型</button>
@@ -1234,6 +1243,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
     channelForm.elements.provider.value = channel.provider || "";
     channelForm.elements.name.value = channel.name || "";
     channelForm.elements.base_url.value = channel.base_url || "";
+    channelForm.elements.proxy.value = channel.proxy || "";
     channelKeyInput.value = "";
     channelKeyInput.placeholder = channel.api_key ? "已配置；留空保留原密钥" : "尚未配置 API Key";
     channelSaveButton.textContent = "保存渠道修改";
@@ -1263,6 +1273,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
       provider: (values.provider || "").trim(),
       name: (values.name || "").trim(),
       base_url: baseUrl,
+      proxy: (values.proxy || "").trim(),
     };
     const apiKey = (values.api_key || "").trim();
     if (apiKey) body.api_key = apiKey;
@@ -1308,7 +1319,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
       form.elements.api_key.value = "";
       form.elements.api_key.placeholder = `由渠道 ${channelId} 提供`;
     } else {
-      form.elements.base_url.placeholder = "https://api.example.com/v1 或完整 /chat/completions URL";
+      form.elements.base_url.placeholder = "https://api.example.com/v1";
       form.elements.api_key.placeholder = "填写新密钥；编辑时留空保留";
     }
     // 模型名候选跟随渠道：选定渠道后下拉只列该渠道启动时发现的模型。
@@ -1336,6 +1347,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
     for (const key of ["name", "base_url", "model", "max_tokens", "timeout", "thinking_effort", "provider_order", "provider_only"]) {
       form.elements[key].value = profile[key] ?? "";
     }
+    form.elements.protocol.value = profile.protocol || "openai";
     form.elements.channel.value = profile.channel || "";
     form.elements.api_key.value = "";
     form.elements.api_key.placeholder = profile.api_key
@@ -1355,7 +1367,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
   };
   modelInput.onchange = () => {
     syncGlobalThinkingCapability();
-    const entry = availableGlobalModels.find(item => item.id === modelInput.value.trim());
+    const entry = form.elements.channel.value ? null : availableGlobalModels.find(item => item.id === modelInput.value.trim());
     if (!entry) {
       delete form.dataset.catalogSourceProfileId;
       return;
@@ -1363,6 +1375,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
     form.dataset.catalogSourceProfileId = entry.source_profile_id || "";
     form.elements.base_url.value = entry.api_base || form.elements.base_url.value;
     if (!form.dataset.editingProfileId) {
+      form.elements.protocol.value = globalProfiles[entry.source_profile_id]?.protocol || "openai";
       if (!profileIdInput.value.trim()) profileIdInput.value = entry.id || "";
       if (!form.elements.name.value.trim()) form.elements.name.value = entry.id || "";
     }
@@ -1380,7 +1393,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
     const body = { _scope: "global" };
     const channelId = (values.channel || "").trim();
     if (channelId) body.channel = channelId;
-    for (const key of ["name", "model", "max_tokens", "timeout", "thinking_effort", "provider_order", "provider_only"]) {
+    for (const key of ["name", "model", "protocol", "max_tokens", "timeout", "thinking_effort", "provider_order", "provider_only"]) {
       body[key] = (values[key] || "").trim();
     }
     if (!channelId) {
@@ -1496,7 +1509,7 @@ async function loadModels() {
       ? ` · effort=${item.thinking_effort}`
       : (item.thinking === undefined ? "" : (item.thinking ? " · 思考开" : " · 思考关"));
     const locked = item.thinking_locked ? " · 模型固定" : "";
-    return `${profile} / ${model} / ${configured}${thinking}${locked}`;
+    return `${profile} / ${model} / ${item.protocol || "openai"} / ${configured}${thinking}${locked}`;
   };
   const thinkingSelect = (name, label) => `
     <label>${label}<select name="${name}">
@@ -1523,6 +1536,10 @@ async function loadModels() {
       <div>视觉: ${escapeHtml(resolvedText("vision"))}</div>
     </div>
     <form id="model-profile-form" class="inline-manager-form">
+      <label>已有私有 Profile<select name="profile_pick">
+        <option value="">新建私有 Profile</option>
+        ${Object.keys(userProfiles).map(id => modelProfileOption(userProfiles[id], id, channelRows)).join("")}
+      </select></label>
       <label>私有 Profile ID<input name="profile_id" placeholder="my-chat-model" autocomplete="off"></label>
       <label>显示名称<input name="name" placeholder="DeepSeek V4 Pro" autocomplete="off"></label>
       <label>渠道<select name="channel">
@@ -1532,6 +1549,8 @@ async function loadModels() {
       <label>Base URL<input name="base_url" placeholder="https://api.example.com/v1" autocomplete="off"></label>
       <label>API Key<input name="api_key" type="password" placeholder="留空保留旧密钥" autocomplete="new-password"></label>
       <label>模型名<input name="model" list="user-model-catalog" placeholder="从渠道模型中选择或手填" autocomplete="off"></label>
+      <label>API 协议<select name="protocol">${modelProtocolOptions()}</select></label>
+      <label>默认思考 Effort<select name="thinking_effort"><option value="">沿用模型默认</option>${thinkingEffortOptions()}</select></label>
       <label>路由优先<input name="provider_order" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
       <label>路由锁定<input name="provider_only" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
       <label>最大 tokens<input name="max_tokens" type="number" min="1" step="1" inputmode="decimal" placeholder="可选，下限 8192"></label>
@@ -1609,6 +1628,24 @@ async function loadModels() {
       datalist.innerHTML = ids.map(id => `<option value="${escapeHtml(id)}" label="渠道模型"></option>`).join("");
     }
   };
+  const syncPrivateThinking = () => {
+    syncThinkingCapabilityOptions(privateForm.elements.thinking_effort, isKimiK27Model(privateForm.elements.model.value), ["none"]);
+  };
+  privateForm.elements.model.addEventListener("input", syncPrivateThinking);
+  privateForm.elements.profile_pick.onchange = () => {
+    const profileId = privateForm.elements.profile_pick.value;
+    privateForm.reset();
+    privateForm.elements.profile_pick.value = profileId;
+    privateForm.elements.profile_id.value = profileId;
+    privateForm.elements.profile_id.readOnly = Boolean(profileId);
+    const profile = userProfiles[profileId] || {};
+    for (const key of ["name", "channel", "base_url", "model", "thinking_effort", "provider_order", "provider_only", "max_tokens", "timeout"]) {
+      privateForm.elements[key].value = profile[key] ?? "";
+    }
+    privateForm.elements.protocol.value = profile.protocol || "openai";
+    syncPrivateChannel();
+    syncPrivateThinking();
+  };
   privateChannelSelect.onchange = syncPrivateChannel;
   syncPrivateChannel();
   privateForm.onsubmit = async event => {
@@ -1619,7 +1656,7 @@ async function loadModels() {
       toast("请填写 profile id");
       return;
     }
-    const body = {};
+    const body = { protocol: values.protocol, thinking_effort: (values.thinking_effort || "").trim() };
     const channelId = (values.channel || "").trim();
     if (channelId) body.channel = channelId;
     ["name", "model", "max_tokens", "timeout", "provider_order", "provider_only"].forEach(key => {

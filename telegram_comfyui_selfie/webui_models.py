@@ -16,6 +16,7 @@ from .animaflow_runtime import (
 )
 from .encounter_runtime import normalize_cross_world_encounter_strength
 from .llm_runtime import VISION_PROFILE_DISABLED_ID, _normalize_openai_api_base, _normalize_provider_only, _normalize_provider_order
+from .llm_protocols import normalize_llm_protocol
 from .model_channels import (
     build_channel_payload,
     normalize_channel_id,
@@ -169,7 +170,12 @@ def channel_model_catalog(service, user_id: str = "") -> dict[str, list[str]]:
     for channel_id in sorted(set(global_channels) | set(user_channels)):
         entry = dict(global_channels.get(channel_id) or {})
         entry.update(user_channels.get(channel_id) or {})
-        models = by_base.get(_normalize_openai_api_base(entry.get("base_url")))
+        models = set(by_base.get(_normalize_openai_api_base(entry.get("base_url")), []))
+        models.update(
+            str(profile["model"]).removeprefix("models/")
+            for profile in service._global_model_profiles().values()
+            if profile.get("channel") == channel_id and profile.get("model")
+        )
         if models:
             catalog[str(channel_id)] = sorted(models, key=str.casefold)
     return catalog
@@ -182,6 +188,7 @@ def resolved_model_summary(service, purpose: str, session_id: str) -> dict[str, 
         "profile_id": "" if disabled else (resolved.get("profile_id") or ""),
         "model": resolved.get("model") or "",
         "api_base": resolved.get("api_base") or "",
+        "protocol": resolved.get("protocol") or "openai",
         "thinking": bool(resolved.get("thinking")),
         "thinking_effort": resolved.get("thinking_effort") or "",
         "thinking_locked": bool(resolved.get("thinking_locked")),
@@ -444,11 +451,13 @@ async def api_save_model_profile(request: web.Request):
         return json_error("请求体不是合法 JSON")
     if not isinstance(payload, dict):
         return json_error("模型配置必须是 JSON 对象")
-    if "thinking_effort" in payload:
-        try:
+    try:
+        if "thinking_effort" in payload:
             payload["thinking_effort"] = normalize_profile_thinking_effort(payload.get("thinking_effort"))
-        except ValueError as exc:
-            return json_error(str(exc))
+        if "protocol" in payload:
+            payload["protocol"] = normalize_llm_protocol(payload["protocol"])
+    except ValueError as exc:
+        return json_error(str(exc))
     catalog_source_profile_id = str(payload.pop("_catalog_source_profile_id", "") or "").strip()
     scope_value = payload.pop("_scope", None)
     if scope_value is None:
@@ -623,6 +632,8 @@ async def api_save_model_channel(request: web.Request):
     global_channel = service._model_channels().get(channel_id) or {}
     # Base URL / 名称可以沿用同名全局渠道，但密钥只用用户自己的，避免把管理员密钥抄进用户行。
     defaults = dict(user_channels.get(channel_id) or {})
+    payload.pop("proxy", None)
+    defaults.pop("proxy", None)
     for key in ("base_url", "name", "provider"):
         if not defaults.get(key) and isinstance(global_channel, dict) and global_channel.get(key):
             defaults[key] = global_channel[key]

@@ -6,6 +6,7 @@ import logging
 import re
 import time
 import uuid
+from contextlib import AsyncExitStack
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,8 @@ import aiohttp
 
 from .llm_metrics import cache_usage, endpoint_identity, request_observation, token_count
 from .http_limits import read_limited_json, read_limited_text, response_limit
+from .llm_protocols import native_api_base, native_endpoint, native_headers, native_request, native_response, normalize_llm_protocol
+from .model_channels import normalize_channel_proxy
 from .model_security import PublicOnlyResolver, validate_public_model_base_url
 from .model_thinking import is_kimi_k27_model, normalize_profile_thinking_effort, resolve_thinking_setting
 
@@ -86,6 +89,28 @@ def _openai_models_url(value: Any) -> str:
     parsed = urlsplit(base)
     path = f"{parsed.path.rstrip('/')}/models"
     return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
+
+
+def _model_api_base(value: Any, protocol: str) -> str:
+    if protocol == "openai":
+        return _normalize_openai_api_base(value)
+    return native_api_base(str(value or "").strip(), protocol)
+
+
+def _model_request_url(resolved: dict[str, Any]) -> str:
+    api_base = resolved.get("api_base") or ""
+    protocol = resolved.get("protocol") or "openai"
+    if protocol == "openai":
+        return _openai_chat_completions_url(api_base)
+    return native_endpoint(api_base, protocol, resolved.get("model") or "")
+
+
+def _model_proxy_connector(proxy: str):
+    if not proxy:
+        return None
+    from aiohttp_socks import ProxyConnector
+
+    return ProxyConnector.from_url(normalize_channel_proxy(proxy))
 
 
 # 单次请求最多声明的上游端点数量，避免 profile 里塞入超长路由串。
@@ -301,8 +326,6 @@ class LLMRuntimeMixin:
         if not channel_id:
             return dict(profile)
         base_url, api_key = self._channel_endpoint(channel_id, user_id)
-        if not base_url and not api_key:
-            return dict(profile)
         merged = dict(profile)
         if base_url:
             merged["base_url"] = base_url
@@ -310,6 +333,9 @@ class LLMRuntimeMixin:
         if api_key:
             merged["api_key"] = api_key
             merged["api_key_no_think"] = api_key
+        channel = self._model_channels().get(channel_id) or {}
+        if channel.get("proxy") and base_url == str(channel.get("base_url") or "").strip():
+            merged["_channel_proxy"] = channel["proxy"]
         return merged
 
     @staticmethod
@@ -340,12 +366,22 @@ class LLMRuntimeMixin:
         session: aiohttp.ClientSession,
         source: dict[str, Any],
     ) -> list[str]:
-        headers = {"Accept": "application/json", "Authorization": f"Bearer {source['api_key']}"}
-        async with session.get(
-            source["models_url"],
-            headers=headers,
-            allow_redirects=False,
-        ) as resp:
+        protocol = source["protocol"]
+        headers = {"Accept": "application/json"}
+        if protocol == "openai":
+            headers["Authorization"] = f"Bearer {source['api_key']}"
+        else:
+            headers.update(native_headers(source["api_base"], protocol, source["api_key"]))
+        async with AsyncExitStack() as stack:
+            if source["proxy"]:
+                session = await stack.enter_async_context(aiohttp.ClientSession(
+                    connector=_model_proxy_connector(source["proxy"]), timeout=aiohttp.ClientTimeout(total=12),
+                ))
+            resp = await stack.enter_async_context(session.get(
+                source["models_url"],
+                headers=headers,
+                allow_redirects=False,
+            ))
             if resp.status != 200:
                 detail = await read_limited_text(
                     resp,
@@ -358,7 +394,10 @@ class LLMRuntimeMixin:
                 response_limit(self.config, "llm_json"),
                 label="模型目录响应",
             )
-        return self._extract_model_catalog_ids(payload)
+        ids = self._extract_model_catalog_ids(payload)
+        if protocol == "gemini":
+            return [model.removeprefix("models/") for model in ids]
+        return ids
 
     def global_model_catalog(self) -> list[dict[str, Any]]:
         """返回启动期发现的全局模型目录副本，禁止暴露任何密钥。"""
@@ -371,16 +410,18 @@ class LLMRuntimeMixin:
         ]
 
     async def load_global_model_catalog_once(self) -> list[dict[str, Any]]:
-        """服务启动时从已配置的全局 OpenAI-compatible 端点拉取一次模型目录。"""
+        """服务启动时从已配置的全局端点拉取一次模型目录。"""
         if getattr(self, "_global_model_catalog_loaded", False):
             return self.global_model_catalog()
         self._global_model_catalog_loaded = True
         self._global_model_catalog = []
 
-        sources: dict[tuple[str, str], dict[str, Any]] = {}
+        sources: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         for profile_id, raw_profile in self._global_model_profiles().items():
             profile = raw_profile if isinstance(raw_profile, dict) else {}
             profile = self._apply_model_channel(profile)
+            protocol = normalize_llm_protocol(profile.get("protocol"))
+            proxy = str(profile.get("_channel_proxy") or "")
             branches = (
                 (profile.get("base_url"), profile.get("api_key")),
                 (
@@ -389,15 +430,17 @@ class LLMRuntimeMixin:
                 ),
             )
             for raw_base, api_key in branches:
-                api_base = _normalize_openai_api_base(raw_base)
+                api_base = _model_api_base(raw_base, protocol)
                 if not api_base or not api_key:
                     continue
-                models_url = _openai_models_url(raw_base)
-                source_key = (models_url, str(api_key))
+                models_url = _openai_models_url(raw_base if protocol == "openai" else api_base)
+                source_key = (models_url, str(api_key), protocol, proxy)
                 source = sources.setdefault(source_key, {
                     "models_url": models_url,
                     "api_base": api_base,
                     "api_key": str(api_key),
+                    "protocol": protocol,
+                    "proxy": proxy,
                     "source_profile_ids": [],
                 })
                 if str(profile_id) not in source["source_profile_ids"]:
@@ -575,14 +618,15 @@ class LLMRuntimeMixin:
             if thinking_effort == "none":
                 thinking_effort = ""
         model, api_base, api_key = self._llm_profile_model_name(profile, thinking)
-        if purpose != "vision" and not api_base:
+        protocol = normalize_llm_protocol(profile.get("protocol"))
+        if protocol == "openai" and purpose != "vision" and not api_base:
             if profile_scope == "user":
                 api_base = "https://api.deepseek.com/v1"
             else:
                 api_base = self._get_llm_value(purpose, "api_base", "https://api.deepseek.com/v1") or "https://api.deepseek.com/v1"
-        if purpose != "vision" and not api_key and profile_scope != "user":
+        if protocol == "openai" and purpose != "vision" and not api_key and profile_scope != "user":
             api_key = self._get_llm_value(purpose, "api_key", "") or ""
-        if purpose != "vision" and not model:
+        if protocol == "openai" and purpose != "vision" and not model:
             model = self._get_llm_value(purpose, "model", "deepseek-chat") or "deepseek-chat"
         thinking_control = str(profile.get("thinking_control") or "").strip()
         if not thinking_control:
@@ -596,8 +640,10 @@ class LLMRuntimeMixin:
             "thinking": thinking,
             "thinking_effort": thinking_effort,
             "thinking_locked": thinking_locked,
-            "api_base": _normalize_openai_api_base(api_base),
+            "api_base": _model_api_base(api_base, protocol),
             "api_key": api_key,
+            "protocol": protocol,
+            "proxy": str(profile.get("_channel_proxy") or ""),
             "model": model,
             "max_tokens": profile.get("max_tokens") or self._get_llm_value(purpose, "max_tokens", str(LLM_MAX_TOKENS_FLOOR)) or str(LLM_MAX_TOKENS_FLOOR),
             "timeout": profile.get("timeout") or 120,
@@ -620,7 +666,7 @@ class LLMRuntimeMixin:
         self.app_store.record_llm_usage(
             profile_id=str(resolved.get("profile_id") or ""),
             profile_scope=str(resolved.get("profile_scope") or ""),
-            endpoint=endpoint_identity(_openai_chat_completions_url(resolved.get("api_base") or "")),
+            endpoint=endpoint_identity(_model_request_url(resolved)),
             model=str(resolved.get("model") or ""), purpose=purpose, tag=tag, session_id=session_id,
             prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
             total_tokens=int(usage.get("total_tokens") or (prompt_tokens + completion_tokens)),
@@ -643,9 +689,12 @@ class LLMRuntimeMixin:
         3. 裸 base64 串（>=256 字符，排除短 hex/hash）→ 替换为 "<base64 omitted>"。
         """
         if isinstance(value, dict):
-            if value.get("type") == "image_url" and isinstance(value.get("image_url"), (dict, str)):
+            if value.get("type") in ("image_url", "image") or "inlineData" in value:
                 return "<image omitted>"
-            return {k: LLMRuntimeMixin._redact_base64(v) for k, v in value.items()}
+            if value.get("type") == "thinking" and "signature" in value:
+                value = {k: v for k, v in value.items() if k != "signature"}
+            return {k: LLMRuntimeMixin._redact_base64(v) for k, v in value.items()
+                    if k not in {"thoughtSignature", "_native_tool_turn"}}
         if isinstance(value, (list, tuple)):
             return [LLMRuntimeMixin._redact_base64(v) for v in value]
         if isinstance(value, str):
@@ -802,7 +851,7 @@ class LLMRuntimeMixin:
             "status": status,
             "finish_reason": self._llm_finish_reason(response if isinstance(response, dict) else None),
             "completion_tokens": usage_summary.get("completion_tokens", 0),
-            "max_tokens": (request_body or {}).get("max_tokens"),
+            "max_tokens": (request_body or {}).get("max_tokens") or (request_body or {}).get("generationConfig", {}).get("maxOutputTokens"),
             "request": {
                 "url": request_url,
                 "body": self._json_safe(request_body),
@@ -964,7 +1013,7 @@ class LLMRuntimeMixin:
 
     def has_llm_config(self, purpose: str, session_id: str = "") -> bool:
         resolved = self._resolved_llm_config(purpose, session_id)
-        if purpose == "vision":
+        if purpose == "vision" or resolved.get("protocol") != "openai":
             return bool(resolved.get("api_key") and resolved.get("api_base") and resolved.get("model"))
         return bool(resolved.get("api_key"))
 
@@ -980,9 +1029,11 @@ class LLMRuntimeMixin:
         ):
             return False
         return (
+            first.get("protocol", "openai"),
             str(first.get("api_base") or "").strip(),
             str(first.get("model") or "").strip(),
         ) == (
+            second.get("protocol", "openai"),
             str(second.get("api_base") or "").strip(),
             str(second.get("model") or "").strip(),
         )
@@ -1113,11 +1164,17 @@ class LLMRuntimeMixin:
             body["thinking"] = {"type": "enabled" if thinking else "disabled"}
         elif control == "enable_thinking":
             body["enable_thinking"] = bool(thinking)
-        if thinking_effort and (thinking or control == "model_name"):
+        if control == "effort_off" and not thinking:
+            # Command Code 的 DeepSeek V4.1 Flash 通过 effort=off 关闭思考。
+            body["reasoning_effort"] = "off"
+        elif thinking_effort and (thinking or control == "model_name"):
             # OpenAI 原生模型可用 reasoning_effort=none；显式 thinking/enable_thinking
             # 协议则在关闭时只发送关闭参数，开启时再附带实际 effort。
             body["reasoning_effort"] = thinking_effort
-        request_url = _openai_chat_completions_url(api_base)
+        protocol = resolved.get("protocol", "openai")
+        request_url = _model_request_url(resolved)
+        if not request_url or not resolved["model"]:
+            raise RuntimeError("LLM Base URL 与模型名必须配置")
         private_profile = resolved.get("profile_scope") == "user"
         if private_profile:
             try:
@@ -1142,12 +1199,19 @@ class LLMRuntimeMixin:
             "Content-Type": "application/json",
             "Accept-Encoding": "gzip, deflate",
         }
-        request_headers.update(_opencode_extra_headers(api_base, session_id))
+        tools_for_response = body.get("tools")
+        if protocol == "openai":
+            request_headers.update(_opencode_extra_headers(api_base, session_id))
+        else:
+            del request_headers["Authorization"]
+            request_headers.update(native_headers(api_base, protocol, api_key))
+            body = native_request(body, request_messages, protocol, api_base, thinking, thinking_effort)
         observation = request_observation(body, request_url, request_headers)
         logical_request_id = uuid.uuid4().hex
         for attempt in range(2):
             request_meta = {**observation, "request_id": logical_request_id, "attempt": attempt + 1, "started_at": time.time()}
-            connector = aiohttp.TCPConnector(resolver=PublicOnlyResolver()) if private_profile else None
+            connector = (aiohttp.TCPConnector(resolver=PublicOnlyResolver()) if private_profile
+                         else _model_proxy_connector(resolved.get("proxy") or ""))
             async with aiohttp.ClientSession(
                 trust_env=not private_profile,
                 connector=connector,
@@ -1200,6 +1264,8 @@ class LLMRuntimeMixin:
                             response_limit(self.config, "llm_json"),
                             label="LLM JSON 响应",
                         )
+                        if protocol != "openai":
+                            data = native_response(data, protocol, resolved["model"], tools_for_response)
                         break
                 except asyncio.CancelledError:
                     raise

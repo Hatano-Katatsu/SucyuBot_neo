@@ -34,6 +34,13 @@
   "telegram_update_max_attempts": "3",
   "telegram_update_retry_base_seconds": "1",
   "model_channels": {
+    "teamorouter": {
+      "name": "TeamoRouter",
+      "provider": "teamorouter",
+      "base_url": "https://api.teamorouter.com/v1beta",
+      "api_key": "",
+      "proxy": ""
+    },
     "commandcode": {
       "name": "CommandCode",
       "provider": "commandcode",
@@ -54,6 +61,27 @@
     }
   },
   "global_model_profiles": {
+    "gemini-4-hydrogen": {
+      "name": "Gemini 4 Hydrogen",
+      "channel": "teamorouter",
+      "model": "gemini-4-hydrogen",
+      "protocol": "gemini",
+      "thinking_effort": "medium"
+    },
+    "claude-haiku-5-5": {
+      "name": "Claude Haiku 5.5",
+      "channel": "commandcode",
+      "model": "claude-haiku-5-5",
+      "protocol": "anthropic",
+      "thinking_effort": "medium"
+    },
+    "claude-sonnet-5-5": {
+      "name": "Claude Sonnet 5.5",
+      "channel": "commandcode",
+      "model": "claude-sonnet-5-5",
+      "protocol": "anthropic",
+      "thinking_effort": "medium"
+    },
     "deepseek-v4.1-flash": {
       "name": "DeepSeek V4.1 Flash",
       "channel": "commandcode",
@@ -61,8 +89,8 @@
       "timeout": "300",
       "max_tokens": "",
       "disable_thinking": false,
-      "thinking_control": "param",
-      "thinking_effort": "low"
+      "thinking_control": "effort_off",
+      "thinking_effort": "none"
     },
     "glm-5.2": {
       "name": "GLM 5.2",
@@ -71,7 +99,8 @@
       "timeout": "300",
       "disable_thinking": true,
       "thinking_fixed": true,
-      "thinking_control": "param"
+      "thinking_control": "param",
+      "thinking_effort": "medium"
     },
     "glm-5.3-flash": {
       "name": "GLM 5.3 Flash",
@@ -98,7 +127,7 @@
       "disable_thinking": false,
       "thinking_fixed": true,
       "thinking_control": "param_always",
-      "thinking_effort": "low",
+      "thinking_effort": "medium",
       "provider_order": "deepinfra/fp8"
     },
     "mimo-v2.6-flash": {
@@ -107,12 +136,13 @@
       "model": "xiaomi/mimo-v2.6-flash",
       "max_tokens": "",
       "timeout": "",
-      "thinking_effort": "low"
+      "thinking_effort": "none"
     },
     "deepseek-v4-pro": {
       "name": "DeepSeek V4 Pro",
       "channel": "deepseek",
       "model": "deepseek-v4-pro"
+      "thinking_effort": "medium"
     },
     "deepseek-v4-flash": {
       "name": "DeepSeek V4 Flash",
@@ -123,7 +153,7 @@
       "thinking_fixed": true,
       "thinking_control": "param",
       "max_tokens": "8192",
-      "thinking_effort": ""
+      "thinking_effort": "none"
     }
   },
   "llm_temperature_scene": "0.95",
@@ -243,7 +273,7 @@
     "search_json": 4194304,
     "error_text": 65536
   },
-  "chat_thinking_enabled": "",
+  "chat_thinking_enabled": "medium",
   "fast_thinking_enabled": "",
-  "vision_thinking_enabled": ""
+  "vision_thinking_enabled": "medium"
 }
