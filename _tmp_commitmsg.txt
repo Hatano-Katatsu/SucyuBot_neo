@@ -1,9 +1,0 @@
-修复顶栏与检查面板按钮上下错位
-
-根因：全局未设 box-sizing: border-box，.btn 的 min-height 作用于 content-box，
-叠加 padding: 5px 11px 与 1px 边框后总高约 42px；而 .icon-btn（height: 30px;
-padding: 0）只有 32px。两者并排时出现约 10px 的上下错位。
-
-- .top-actions .btn / .icon-btn 统一 border-box + height: 32px + align-self: center
-- .check-grid .btn 统一 border-box + height: 34px + align-self: stretch
-- 不改全局 box-sizing，避免 5000 行样式表整体位移
