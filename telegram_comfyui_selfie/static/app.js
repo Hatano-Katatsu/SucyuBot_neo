@@ -285,7 +285,6 @@ function toast(message, kind = "info") {
   el.dataset.kind = kind;
   el.setAttribute("role", kind === "error" ? "alert" : "status");
   el.textContent = message;
-  el.style.borderColor = kind === "error" ? "#d9a197" : "#d9e0dc";
   window.clearTimeout(toast._timer);
   toast._timer = window.setTimeout(() => { el.hidden = true; }, 4200);
 }
@@ -1186,6 +1185,8 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
         </select></label>
       </div>
       <p class="field-hint">Gemini 4 Hydrogen 和 Command Code 的 Claude Sonnet 5.5 选 none 时使用最低档 low。</p>
+      <label>额外提示词<textarea name="extra_prompt" rows="4" placeholder="可选；纠正这个模型的特定习惯，例如避免某种固定口癖"></textarea></label>
+      <p class="field-hint">只对这个 profile 生效；作为 system 规则放在本轮输入前，对话、快速与视觉任务复用同一 profile 时都会携带。</p>
       <datalist id="${modelCatalogId}"></datalist>
       <div class="form-actions global-model-actions">
         <button id="global-model-save" class="btn primary" type="submit">添加全局模型</button>
@@ -1344,7 +1345,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
     form.dataset.editingProfileId = profileId;
     profileIdInput.value = profileId;
     profileIdInput.readOnly = true;
-    for (const key of ["name", "base_url", "model", "max_tokens", "timeout", "thinking_effort", "provider_order", "provider_only"]) {
+    for (const key of ["name", "base_url", "model", "max_tokens", "timeout", "thinking_effort", "provider_order", "provider_only", "extra_prompt"]) {
       form.elements[key].value = profile[key] ?? "";
     }
     form.elements.protocol.value = profile.protocol || "openai";
@@ -1393,7 +1394,7 @@ async function loadGlobalModels({ selectedProfileId = "", selectedChannelId = ""
     const body = { _scope: "global" };
     const channelId = (values.channel || "").trim();
     if (channelId) body.channel = channelId;
-    for (const key of ["name", "model", "protocol", "max_tokens", "timeout", "thinking_effort", "provider_order", "provider_only"]) {
+    for (const key of ["name", "model", "protocol", "max_tokens", "timeout", "thinking_effort", "provider_order", "provider_only", "extra_prompt"]) {
       body[key] = (values[key] || "").trim();
     }
     if (!channelId) {
@@ -1555,6 +1556,7 @@ async function loadModels() {
       <label>路由锁定<input name="provider_only" placeholder="可选，如 deepinfra/fp8" autocomplete="off"></label>
       <label>最大 tokens<input name="max_tokens" type="number" min="1" step="1" inputmode="decimal" placeholder="可选，下限 8192"></label>
       <label>超时秒数<input name="timeout" type="number" min="1" step="1" inputmode="decimal" placeholder="可选"></label>
+      <label>额外提示词<textarea name="extra_prompt" rows="4" placeholder="可选；只纠正这个私有模型的特定习惯"></textarea></label>
       <datalist id="user-model-catalog"></datalist>
       <button class="btn" type="submit">保存私有模型 profile</button>
       <button id="delete-model-profile" class="btn danger" type="button">删除私有 profile</button>
@@ -1639,7 +1641,7 @@ async function loadModels() {
     privateForm.elements.profile_id.value = profileId;
     privateForm.elements.profile_id.readOnly = Boolean(profileId);
     const profile = userProfiles[profileId] || {};
-    for (const key of ["name", "channel", "base_url", "model", "thinking_effort", "provider_order", "provider_only", "max_tokens", "timeout"]) {
+    for (const key of ["name", "channel", "base_url", "model", "thinking_effort", "provider_order", "provider_only", "max_tokens", "timeout", "extra_prompt"]) {
       privateForm.elements[key].value = profile[key] ?? "";
     }
     privateForm.elements.protocol.value = profile.protocol || "openai";
@@ -1663,6 +1665,7 @@ async function loadModels() {
       const value = (values[key] || "").trim();
       if (value) body[key] = value;
     });
+    body.extra_prompt = (values.extra_prompt || "").trim();
     if (!channelId) {
       ["base_url", "api_key"].forEach(key => {
         const value = (values[key] || "").trim();
@@ -2302,22 +2305,12 @@ async function initEvents() {
   };
 
   document.addEventListener("keydown", (event) => {
-    const tag = document.activeElement?.tagName;
-    const editable = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable;
-    if ((event.ctrlKey || event.metaKey) && event.key === "s") {
-      event.preventDefault();
-      const form = document.querySelector(".view.active form");
-      if (form && form.requestSubmit) { form.requestSubmit(); toast("已保存"); }
-      return;
-    }
-    if (editable || event.ctrlKey || event.metaKey || event.altKey) return;
-    const key = Number(event.key);
-    // 快捷键 1-8 按侧边栏顺序切换视图，无权限视图由 switchView 忽略
-    const views = Object.keys(viewMeta);
-    if (key >= 1 && key <= views.length) {
-      switchView(views[key - 1], { push: true });
-      setNavOpen(false);
-    }
+    if (!((event.ctrlKey || event.metaKey) && event.key === "s")) return;
+    event.preventDefault();
+    // 设置页优先保存主配置表单，避免被「全局模型配置」面板里的渠道/profile 表单抢走快捷键
+    const form = document.querySelector(".view.active #config-form")
+      || document.querySelector(".view.active form");
+    if (form && form.requestSubmit) { form.requestSubmit(); toast("已保存"); }
   });
 }
 

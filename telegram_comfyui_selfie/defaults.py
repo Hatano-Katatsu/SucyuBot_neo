@@ -279,6 +279,14 @@ MODEL_CHANNELS = {
     },
 }
 
+DEEPSEEK_ROLEPLAY_EXTRA_PROMPT = (
+    "生成角色的自然语言回复时，避免把普通对话说成“我守着”“这话我记下了”“这事我心里有数”"
+    "“这话说得不轻”等深沉、有压迫感的表达。\n"
+    "少用“这话”“这事”“这笔账”“我记着”“我认”“先不接”等抽象化、评断式口癖；"
+    "不要无故使用“是在问别人还是问自己”“你自己信吗”这类反问，不要为了显得成熟而刻意压沉语气。"
+)
+
+
 GLOBAL_MODEL_PROFILES = {
     "deepseek-v4.1-flash": {
         "name": "DeepSeek V4.1 Flash",
@@ -289,6 +297,7 @@ GLOBAL_MODEL_PROFILES = {
         "disable_thinking": False,
         "thinking_control": "param",
         "thinking_effort": "low",
+        "extra_prompt": DEEPSEEK_ROLEPLAY_EXTRA_PROMPT,
     },
     "glm-5.2": {
         "name": "GLM 5.2",
@@ -339,6 +348,7 @@ GLOBAL_MODEL_PROFILES = {
         "name": "DeepSeek V4 Pro",
         "channel": "deepseek",
         "model": "deepseek-v4-pro",
+        "extra_prompt": DEEPSEEK_ROLEPLAY_EXTRA_PROMPT,
     },
     "deepseek-v4-flash": {
         "name": "DeepSeek V4 Flash",
@@ -350,6 +360,7 @@ GLOBAL_MODEL_PROFILES = {
         "thinking_control": "param",
         "max_tokens": "8192",
         "thinking_effort": "",
+        "extra_prompt": DEEPSEEK_ROLEPLAY_EXTRA_PROMPT,
     },
 }
 

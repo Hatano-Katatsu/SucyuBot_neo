@@ -200,6 +200,22 @@ def _llm_text_value(value: Any) -> str:
     return ""
 
 
+def _inject_profile_extra_prompt(
+    messages: list[dict[str, Any]],
+    extra_prompt: Any,
+) -> list[dict[str, Any]]:
+    """把当前 profile 的附加规则放到开场 system 末尾、首轮输入之前。"""
+    prompt = str(extra_prompt or "").strip()
+    if not prompt:
+        return messages
+    result = list(messages)
+    insert_at = 0
+    while insert_at < len(result) and result[insert_at].get("role") == "system":
+        insert_at += 1
+    result.insert(insert_at, {"role": "system", "content": prompt})
+    return result
+
+
 def llm_message_text_metrics(message: dict[str, Any] | None) -> dict[str, Any]:
     """拆分模型 message 的思考与正式回复，并按 Unicode 字符数统计长度。"""
     message = message if isinstance(message, dict) else {}
@@ -1153,6 +1169,10 @@ class LLMRuntimeMixin:
             vision_resolved = self._resolved_llm_config("vision", session_id)
             if not self._resolved_models_match(resolved, vision_resolved):
                 request_messages = self._strip_image_content_from_messages(messages)
+        request_messages = _inject_profile_extra_prompt(
+            request_messages,
+            (resolved.get("profile") or {}).get("extra_prompt"),
+        )
         body["messages"] = self._strip_internal_message_fields(request_messages)
         thinking = bool(resolved.get("thinking"))
         thinking_effort = str(resolved.get("thinking_effort") or "").strip().lower()

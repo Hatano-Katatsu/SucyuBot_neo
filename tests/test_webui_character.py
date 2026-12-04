@@ -363,8 +363,10 @@ class WebUICharacterTestCase(ServiceFixtureMixin, unittest.TestCase):
             }
             svc._save_session_state(sid, state)
             generated = [b"first-avatar", b"second-avatar"]
+            generate_calls = []
 
             async def fake_generate(*args, **kwargs):
+                generate_calls.append((args, kwargs))
                 return True, [generated.pop(0)], ""
 
             svc._do_generate = fake_generate
@@ -391,6 +393,25 @@ class WebUICharacterTestCase(ServiceFixtureMixin, unittest.TestCase):
             self.assertEqual(second_data["characters"]["小雨"]["avatar_path"], "avatars/telegram_123/小雨.png")
             self.assertGreater(second_data["characters"]["小雨"]["avatar_updated_at"], first_data["characters"]["小雨"]["avatar_updated_at"])
             self.assertEqual(avatar_path.read_bytes(), b"second-avatar")
+            self.assertEqual(len(generate_calls), 2)
+            for args, kwargs in generate_calls:
+                self.assertIn("third-person single character avatar portrait", args[0])
+                self.assertIn("every visible hand belongs to the character", args[0])
+                self.assertNotIn("relationship tone", args[0])
+                self.assertEqual(kwargs["view"], "portrait")
+                self.assertFalse(kwargs["partner_in_frame"])
+
+            from telegram_comfyui_selfie.generation import build_prompt
+            positive, _ = build_prompt(
+                svc,
+                generate_calls[0][0][0],
+                session_id=sid,
+                one_shot_appearance=generate_calls[0][1]["one_shot_appearance"],
+                view="portrait",
+            )
+            self.assertNotIn("first-person pov", positive.lower())
+            self.assertNotIn("partial male hands", positive.lower())
+            self.assertIn("every visible hand belongs to the character", positive)
 
             image_resp = await api_character_avatar_image(req)
             self.assertEqual(image_resp.status, 200)

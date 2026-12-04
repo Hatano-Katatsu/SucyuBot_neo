@@ -129,6 +129,51 @@ def _format_forbidden_caption_context(captions: list[str]) -> str:
     return "\n".join(lines)
 
 
+# 推送侧物件避重：聊天侧已有 _recent_object_repeat_reminder，推送侧原先只有 caption 文本
+# 与画面两条避重，规划器会反复抓当前可见外貌里的同一件东西（实测围裙连续命中 4/6）。
+# 这里复用 photo_sharing 的词表与冷却窗口，只收「最近已经反复出现过」的物件。
+_PUSH_OBJECT_MIN_HITS = 2
+_PUSH_OBJECT_LIMIT = 5
+
+
+def _recent_repeated_objects_for_push(state: dict[str, Any], now: float | None = None) -> list[str]:
+    """返回近期推送里已经出现够多次、本次应回避的具体物件。"""
+    from .photo_sharing import OBJECT_COOLDOWN_SECONDS, entry_objects, object_in_text, recent_photo_entries
+
+    try:
+        entries = recent_photo_entries(state, now)
+    except Exception:  # noqa: BLE001
+        return []
+    now_ts = float(now if now is not None else time.time())
+    candidates: list[str] = []
+    hit_texts: list[str] = []
+    for entry in entries:
+        if now_ts - float(entry.get("ts") or entry.get("timestamp") or 0) > OBJECT_COOLDOWN_SECONDS:
+            continue
+        caption = str(entry.get("caption") or "").strip()
+        if caption:
+            hit_texts.append(caption)
+        for obj in entry_objects(entry):
+            if obj and obj not in candidates:
+                candidates.append(obj)
+    repeated = [
+        obj for obj in candidates
+        if sum(1 for text in hit_texts if object_in_text(obj, text)) >= _PUSH_OBJECT_MIN_HITS
+    ]
+    return repeated[:_PUSH_OBJECT_LIMIT]
+
+
+def _format_forbidden_object_context(objects: list[str]) -> str:
+    if not objects:
+        return ""
+    return (
+        "物件避重（动态，仅本次推送生效）: 下面这些物件最近几次推送已经反复出现，"
+        "本次 caption 和画面都不要把它们当主角或收尾；"
+        "当前可见外貌里的常驻物件不等于每条都要提，换一件东西或换个切面说。\n"
+        f"- avoid_objects: {'、'.join(objects)}"
+    )
+
+
 def _recent_push_texts_for_push(
     service: Any,
     state: dict[str, Any],
@@ -1305,6 +1350,12 @@ async def plan_roleplay_image(
             "若 is_intimate=true，伴侣（第三人）可以完整入画（partner_in_frame=true），"
             "画面焦点仍应是角色，但允许第三人全身、面部和姿态描述。"
             "sex 场景允许 portrait（第三人拍摄角色）、selfie、第三人视角或角色第一人称视角。"
+            "\n角色在 NTR 场景里的态度由本次剧情和角色人设决定，不预设她是被迫或抗拒的："
+            "她可以乐在其中、主动迎合、享受甚至主导，也可以半推半就、口是心非，"
+            "还可以一边心虚一边投入——具体是哪一种，看当前场景和情节走到哪一步，由你自行判断。"
+            "不要为了表现「被迫」而把角色写成僵住、不反抗、被动承受的样子。"
+            "\n与第三方的 sex 场景可以完整展开：动作、姿态、身体反应和两人的位置关系都写出来，"
+            "不要用镜头切走、事后留白或模糊带过来回避。"
             "判定 is_intimate=true 时，scene 必须如实写出可见性行为、性器或性征的明确英文词（penis/pussy/nipples/cum/sex 等），"
             "禁止委婉化为 embrace/intimacy/body；下游 tag 检测依赖这些词。"
             "new_appearance_tags 仍只填临时外观变化。"
@@ -1472,17 +1523,65 @@ async def plan_roleplay_image(
     if is_push and not is_ntr:
         stable_front += "\n" + PHOTO_RULES
     if needs_caption:
-        if is_push:
+        if is_push and is_ntr:
             stable_front += (
                 "\ncaption 填中文消息（纯文本，角色口吻），本图的配文。"
-                "caption 是角色随手发给用户的一条消息，不是日记或散文：通常只有一句话，最多两句，一般不超过 60 字。"
-                "写法是一个具体细节加一个态度或反应，例如「楼下的猫又蹲在我鞋上了，赶都赶不走」。"
-                "禁止叙述动作过程（不要「先…再…然后…」），一条里最多一个细节，不要用天气或温度收尾凑结尾。"
-                "主动推送应优先分享角色自己此刻的生活片段、看到想到的事、或一个角色感兴趣的话题，"
+                "caption 是一条有剧情张力的消息，不是状态汇报，单段单行。"
+                "\n长度：一两句话或几句话都行，不要为了短而压缩，像真人发消息那样把话连着说。"
+                "有第三者出镜或剧情需要展开时可以把事情简单铺开一层，不用压在一句话里；"
+                "但不要写成完整段落或分镜脚本。"
+                "电报式压缩短句 -> 连成一句有呼吸的口语，带上语气词（啊 吧 呢 真 都）和连接词（但 结果 而且）。"
+                "每句都是完整主谓宾的记录体 -> 允许半句话 允许重复用词 允许拖沓。"
+                "\n桥段由你自己构思，不给清单："
+                "写一个有转折的瞬间——某件事正要发生、刚发生、或差一点发生，把张力落在最后半句。"
+                "具体是什么桥段由本次场景、角色人设和此前的剧情共同决定。"
+                "连续的几次 NTR 推送之间要接得上：可以是同一件事推进一步，"
+                "也可以是后果慢慢显出来，不要每次都从零开一个新场面。"
+                "\n若本次带有主题输入（用户通过 /ntr 给出的内容），按那个主题扩写或续写："
+                "保留输入里的人物、地点、事件和关系，在此基础上把剧情往前推一步或补出细节，"
+                "不要照抄输入原文，也不要只把输入换词复述一遍。"
+                "\n情绪由场景和人设共同决定，不必落在情绪词上，也不预设她一定心虚或愧疚："
+                "强势的角色情绪外露、会翻旧账指责；隐忍的角色把情绪压在字缝里、回避怕露馅；"
+                "报复心重的会带一点得意；离不开人的会先嘴硬再软；"
+                "也有角色就是乐在其中、享受甚至主动——具体是哪种由本次场景和情节判断。"
+                "同一场景换个人设就该写出不同味道。"
+                "\n角色必须有主体性和情绪反应。"
+                "被动放弃句式（没再/也没/就没/没吭声/没动/没去/不打算/懒得/索性就没）-> 有动作有立场的表达。"
+                "三段逗号并列（X，X，X。）-> 一个动作细节 + 一句心理或转折，中间用「但」「结果」「就」连起来。"
+                "以天气或温度收尾凑字数 -> 落在人物关系或情绪上。"
+                "一笔 这一笔 那一笔 这账 那账 这类拎起来再压下去的量词 -> 直接说清是哪件事。"
+                "这条我认 这话我收下了 这句话接得漂亮 稳稳接住 这类盖章式回应 -> 去掉 只说事。"
+                "看似 实则 终将 本质上 从来不是 说到底 讲白了 -> 直接说结论。"
+                "单人独处的短消息一条里最多一个细节；第三者出镜或剧情展开时可以放宽到两三个细节，"
+                "仍禁止写成「先…再…然后…」的动作流水账。"
+                "不要写成对用户的询问式开场（在吗/你干嘛呢/怎么不理我），也不要写成日记。"
+                "scene 描述本次画面的英文自然语言场景（不要中文）。"
+            )
+        elif is_push:
+            stable_front += (
+                "\ncaption 填中文消息（纯文本，角色口吻），本图的配文。"
+                "caption 是角色随手发给用户的一条消息，不是日记或散文，单段单行。"
+                "\n发什么由你自己决定，不必套清单："
+                "可以是此刻在做什么、一个突然冒起来的念头、对生活的一点观察、动线上的变化、"
+                "一个只属于这个角色的习惯或小怪癖，或者什么都没干的片刻。"
+                "\n长度：一两句话或几句话都行，不要为了短而压缩，像真人发消息那样把话连着说。"
+                "电报式压缩短句（包都装好了 人还在垫子上摊着 去店里那点路先耗着）"
+                "-> 连成一句有呼吸的口语（包都装好了但我还在垫子上摊着，店里那点路真不想动）。"
+                "只用名词动词堆叠的记录体 -> 带上语气词（啊 吧 呢 真 都 懒得 反正）和连接词（但 而且 结果 所以）。"
+                "每句都是完整主谓宾 -> 允许半句话 允许重复用词 允许拖沓。"
+                "三段逗号并列（X，X，X。）-> 一个动作细节 + 一句心情或吐槽，中间用「但」「结果」「就」连起来。"
+                "流水账 任务汇报 -> 挑一件小事说到底。"
+                "以天气或温度收尾凑字数 -> 落在角色自己的感受上。"
+                "一笔 这一笔 那一笔 这账 那账 这类拎起来再压下去的量词 -> 直接说清是哪件事。"
+                "这条我认 这话我收下了 这句话接得漂亮 稳稳接住 这类盖章式回应 -> 去掉 只说事。"
+                "看似 实则 终将 本质上 从来不是 说到底 讲白了 -> 直接说结论。"
+                "禁止叙述动作过程（不要「先…再…然后…」）。"
                 "让用户看到角色独立于对话的生活感和情绪，而不是总在等用户回话。"
-                "caption 必须写成单段单行，禁止使用换行或分段回复。"
-                "避免写成对用户的询问式开场（如「在吗」「你干嘛呢」「怎么不理我」），"
-                "也不要写成流水账、任务汇报或重复上一条推送；"
+                "对用户的询问式开场（在吗/你干嘛呢/怎么不理我）-> 直接说自己的事。"
+                "和前面的推送去重：上一条说过的物件、句式、收尾方式，这次换掉。"
+                "关联和递进都可以：可以承接上一条往下推一步（那件事后来怎么样了、东西收好了没有、想到了什么），"
+                "也可以开一个全新切面；只是不要原地重复同一句话、同一件东西或同一种收尾。"
+                "想到什么发什么，像是真的刚想起来就按了发送。"
                 "若下方提供了外部话题素材，可在角色口吻下自然转述或评论，但不要照抄资料、不要罗列来源。"
                 "scene 描述本次画面的英文自然语言场景（不要中文）。"
             )
@@ -1598,6 +1697,13 @@ async def plan_roleplay_image(
     forbidden_caption_context = _format_forbidden_caption_context(forbidden_captions)
     if forbidden_caption_context:
         push_dynamic_parts.append(forbidden_caption_context)
+    if is_push:
+        # 物件级避重：只对已经反复出现过的物件提醒，不阻断单次出现的自然提及。
+        forbidden_object_context = _format_forbidden_object_context(
+            _recent_repeated_objects_for_push(state, now=now.timestamp() if now is not None else None)
+        )
+        if forbidden_object_context:
+            push_dynamic_parts.append(forbidden_object_context)
     # 当日网络话题池首次刷新时附带的搜索摘要，只用于给具体话题引导提供事实依据。
     if is_push and push_topic_seed:
         push_dynamic_parts.append(

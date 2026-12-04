@@ -89,6 +89,7 @@ telegram_comfyui_selfie/
 - `session_schema.py` 是会话字段单一来源。当前仍处于盒子结构与少量旧扁平键双写的兼容期，删除兼容键前必须清点所有读写点并补迁移测试。
 - 模型配置统一走全局/用户 profile；chat、fast、vision 分别选择 profile。全局视觉 profile 留空时跳过图片理解；用户视觉 profile 空值表示跟随全局，保留值 `__disabled__` 表示只为该用户明确关闭。
 - 模型端点与密钥统一走渠道（`model_channels`，见 `model_channels.py`）：渠道保存 `name`/`provider`/`base_url`/`api_key`，全局 profile 只声明 `channel` + `model`（不保存端点副本），改密钥或换网关只改渠道一处。渠道优先级：用户私有渠道（`user_model_channels` 表）按字段覆盖同名全局渠道，缺字段回落全局，因此用户可自备同名渠道密钥（BYOK）；用户私有 profile 允许引用全局渠道，但其解析出的 Base URL 必须通过公网校验。`provider_only`（逗号分隔）以 OpenRouter 的 `provider.only` 锁定上游端点，是硬白名单：名单内端点全部不可用时请求直接失败、不会溢出到其他供应商（实测无效名单返回 404，`allow_fallbacks=true` 也救不回）。`provider_order`（逗号分隔）改以 `provider.order` 只声明优先级，并固定下发 `allow_fallbacks=true`（不对外暴露配置），首选端点不可用（含上游 429 限流）时回退到其他供应商。只想“优先某供应商但保留回退”必须用 `provider_order`。删除仍被 profile 引用的全局渠道会被拒绝。
+- 模型 profile 的 `extra_prompt` 是该配置的附加 system 规则，只随实际选中的 profile 生效；统一在 LLM 出口插到开场 system 末尾、首个输入之前，全局与私有 profile 均可在 WebUI 编辑，适合纠正特定模型口癖，不改变结构化任务原有格式约束。
 - thinking 优先级：用户级（`chat_thinking`/`fast_thinking`/`vision_thinking`）> 全局配置默认（`chat_thinking_enabled`/`fast_thinking_enabled`/`vision_thinking_enabled`）> 模型 profile 的 `thinking_effort` > profile 的 `disable_thinking`。用户/全局字段兼容空值、旧 `true/false` 开关和 `none/minimal/low/medium/high/xhigh/max` effort；管理员可在全局模型 Profile 表单配置每个模型的默认 effort。`thinking_control=param/param_always` 时开关必须通过 `thinking.type=enabled/disabled` 单独下发，仅在思考开启时附带非 `none` 的 `reasoning_effort`；`model_name` 协议仍可原样下发 OpenAI 原生 `reasoning_effort=none`。结构化任务显式关闭 thinking 时同时清除 effort。Kimi K2.7 Code 强制思考，OpenCode Go 拒绝 `none`、接受其他兼容 effort；Kimi K3 原生支持 `low/high/max`。兼容端点可能接受但不执行参数，实际能力以模型测试返回的思考长度为准。`thinking_fixed` 仅是 profile 默认标记，不再硬锁定用户设置。API 密钥对前端始终掩码，保存空值或 `********` 时保留旧值。
 - Chat Completions 的 `max_tokens` 是思考与正文共享的总预算，不能跨兼容端点统一实现“只限制正文”。所有 LLM 请求的总预算以 `llm_runtime.LLM_MAX_TOKENS_FLOOR`（8192）为绝对下限：业务调用传入的小额度只作正文目标，`_llm_request_max_tokens` 统一抬到下限，并在思考开启时再以 profile 总预算为下限。若仍以 `finish_reason=length` 返回空正文，只放大总预算重试一次。
 - `_call_llm` / `_call_llm_messages` 接受 `timeout` 覆盖，语义是**只放宽不收紧**：取 profile 超时与传入值的较大者，个别调用不能把 profile 配置的长超时改短。
@@ -103,14 +104,16 @@ telegram_comfyui_selfie/
 
 ## 聊天上下文
 
-- 默认第一条 system 是跨角色稳定规则，第二条才是角色身份与人格，以提高跨角色前缀复用；`chat_persona_first=true` 可恢复人格优先的兼容顺序。
-- 上下文按稳定度分层：全局规则、角色人格、低频记忆/历史、外观与世界半稳定槽、checkpoint、未折叠历史、精确时间与本轮输入动态尾部。
+- 默认第一条 system 是跨角色稳定规则，第二条才是角色身份与人格，以提高跨角色前缀复用；`chat_persona_first=true` 可恢复人格优先的兼容顺序。角色设定的纯良度 ≤ 4 时，在人格之后追加第三条成人向桥段（`CHAT_ADULT_BRIDGE_RULES`），该段只随角色设定的纯良度变化，不含会话级插值。
+- 上下文按稳定度分层：全局规则、角色人格、成人向桥段（按纯良度门控）、低频记忆/历史、外观与世界半稳定槽、checkpoint、未折叠历史、精确时间与本轮输入动态尾部。
 - 当前时段生活底色位于未折叠历史之后，chat 与 push 都保留，不能插在稳定记忆之前。推送生图规划先放自身固定协议，再保留聊天事实与历史顺序；只把已知默认聊天工具/台词格式规则替换为照片历史解释，不删角色自定义规则。人设与长期记忆只有在系统事实中逐字存在时才消除重复副本。
 - AnimaFlow 条件化字段规则、天气光线以及翻译视角约束通过 `_call_llm(system_tail=...)` 保持 system 权限并后置；固定模板不插入这些本次取值。方向决策的模式与精确时间放在角色/历史材料之后。
 - 天气半稳定槽使用天气描述与温度区间；精确温度只放动态尾部，避免小幅温度变化破坏稳定前缀。
 - 稳定前缀（system_static、stable_front）必须不含会话级插值（用户性别、空间关系、intimate 预判等），这些值统一放动态尾部；location-extract 等 prompt 的地点枚举从 `PLACE_TYPES` 运行时推导，不得硬编码两遍。
-- chat system_static（`CHAT_SYSTEM_STATIC_RULES`）只保留回复格式默认、语言习惯、工具一句话和照片记录说明，目标 ≤ 700 字；工具「何时调用」以 tools schema 的 description 为单一来源，不在 system 里再写一份。回复格式以纯台词/一两句短消息为主（像真人发消息），动作神态描写只在有实质动作时写一处，避免四段模板；语言习惯条款压 AI 腔：不浮夸比喻/感叹式开场、不固定开场白、附和说完就停、结尾不每条留话头、问事先说核心再展开、神态小动作词不机械复用。
-- 对话推进规则与事实来源优先级（`CHAT_FOCUS_RULES`）是关于如何取舍背景的元指令，固定放在动态尾部末段、紧贴本轮 user，含顺着用户话题不主动拐题约束；性爱语言规则（`CHAT_INTIMATE_LANGUAGE_RULES`）只在裸体状态或本轮/最近两轮命中 `INTIMATE_SCENE_RE` 时注入尾部；语言理解规则只对 purity ≥ 5 的角色注入低频对话控制层；衣橱清单只在命中 `CLOSET_TRIGGER_RE` 或用户明确要图时注入尾部。发图频率/发图提醒不写进对话 prompt，节奏由 `_judge_image_moment` 单独判断（`selfie_frequency=关闭` 仍写一句硬约束）。
+- 聊天规则常量统一用 FrankenWIRE（TeleWire TRP）编码：冒号 `:` 赋值、箭头 `->` 把触发行为替换成期望行为（不写否定式禁令，避免注意力启动被禁词）、单词间用空格、禁用 `/` `+` `_` `!=` `==` 与全大写标题、标签用单个小写词。角色侧的中文人格内容不参与编码，由用户在 WebUI 里直接写。
+- chat system_static（`CHAT_SYSTEM_STATIC_RULES`）是 `<fmt>` `<tone>` `<tool>` `<photo>` 四个标签，预算 ≤ 700 字；工具「何时调用」以 tools schema 的 description 为单一来源，system 里只留「不在文字里描述工具」一句。具体条目看代码，不在本文件逐条复述以免漂移。
+- 扮演行为规则放动态尾部而非静态前缀：人类感（`CHAT_HUMAN_FEEL_RULES`，含 `<human>` `<play>` `<end>`，针对散文式发言与短句机械发言两种反例）按注意力半衰期靠近输出端，同时不撑大静态前缀预算。
+- 对话推进规则与事实来源优先级（`CHAT_FOCUS_RULES`，`<focus>`）是关于如何取舍背景的元指令，固定放在动态尾部末段、紧贴本轮 user；性爱语言规则（`CHAT_INTIMATE_LANGUAGE_RULES`，`<intimate>`）只在裸体状态或本轮/最近两轮命中 `INTIMATE_SCENE_RE` 时注入尾部；语言理解规则（`<read>`）只对 purity ≥ 5 的角色注入低频对话控制层，与成人向桥段互斥；衣橱清单只在命中 `CLOSET_TRIGGER_RE` 或用户明确要图时注入尾部。发图频率/发图提醒不写进对话 prompt，节奏由 `_judge_image_moment` 单独判断（`selfie_frequency=关闭` 仍写一句硬约束）。
 - `_recent_object_repeat_reminder` 以推送 photo_brief 的 `mentioned_objects`/`main_subject` 和用户收口记录为词表：最近 `RECENT_REPLY_CLICHE_WINDOW` 条 assistant 消息（含推送文案）里出现 ≥2 次且用户没提的物件、以及用户已收口的物件，在动态尾部点名不再提；用户本轮主动提到的物件不提醒。
 - `_recent_reply_cliche_reminder` 统计当前短期场景内最近 `RECENT_REPLY_CLICHE_WINDOW` 条 assistant 回复中 `RECENT_REPLY_CLICHE_TERMS` 的出现次数，达 `RECENT_REPLY_CLICHE_MIN_HITS` 次时在动态尾部点名避让（位于对话推进规则之前），打破逐字历史导致的自我腔调模仿；切场景后重新计数，无命中不注入。
 - 背景层不得放导演指令：角色历史提要只写「关系/剧情惯性」「角色心理与心情界定」「未解事件」三段，不生成「新一天演绎提示/可用钩子」；「未解事件」只收用户参与的约定、问题和主线转折（最多 4 条），不收角色自己的家务琐事、照顾清单和用户没接的反复提起；旧提要里残留的导演段由 `prompt_layout.strip_directive_sections` 在聊天读取、提要再生成输入和生活线材料中统一剥离；生活底色按 `texture_slots` 只注入当前时段一条 ≤ 20 字的事实句；聊天动态尾部不带生图规划器材料（自然光硬规则、场景约束/推荐视角）。

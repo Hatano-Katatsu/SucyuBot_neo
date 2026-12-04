@@ -869,77 +869,6 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
 
         asyncio.run(run())
 
-    def test_model_panel_has_thinking_controls(self):
-        app_js = (Path(__file__).resolve().parents[1] / "telegram_comfyui_selfie" / "static" / "app.js").read_text(encoding="utf-8")
-        model_section = app_js.split("async function loadModels()", 1)[1].split("function worldSessionTitle", 1)[0]
-        self.assertIn('name="vision_profile_id"', model_section)
-        for field in ["profile_id", "name", "base_url", "api_key", "model", "max_tokens", "timeout"]:
-            self.assertIn(f'name="{field}"', model_section)
-        self.assertNotIn('name="json"', model_section)
-        self.assertNotIn("<textarea name=\"json\"", model_section)
-        # 三个模型共用原 thinking 字段：旧开关与 reasoning effort 同一下拉框。
-        self.assertIn('thinkingSelect("chat_thinking"', model_section)
-        self.assertIn('thinkingSelect("fast_thinking"', model_section)
-        self.assertIn('thinkingSelect("vision_thinking"', model_section)
-        self.assertIn('<option value="">跟随全局</option>', model_section)
-        self.assertIn('visionDisabledProfileId', model_section)
-        self.assertIn('选择“关闭”才会只对当前用户禁用视觉理解', model_section)
-        self.assertIn('<option value="">跟随模型</option>', model_section)
-        self.assertIn('<option value="true">开启</option>', model_section)
-        self.assertIn('<option value="false">关闭</option>', model_section)
-        self.assertIn('${thinkingEffortOptions("Effort · ")}', model_section)
-        # effort 档位单一来源：共享常量与生成函数
-        self.assertIn('const THINKING_EFFORT_LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];', app_js)
-        self.assertIn("function thinkingEffortOptions(", app_js)
-        # 不暴露 profile 级内部字段
-        self.assertNotIn("disable_thinking", model_section)
-        self.assertNotIn("thinking_fixed", model_section)
-        self.assertNotIn("thinking_control", model_section)
-        self.assertNotIn("api_key_no_think", model_section)
-        self.assertNotIn("model_no_think", model_section)
-        self.assertNotIn("model_think", model_section)
-        self.assertIn("同一 API Base 和模型名", model_section)
-        self.assertIn("这里只管理当前用户的私有 profile", model_section)
-        self.assertNotIn('name="_scope"', model_section)
-
-    def test_settings_has_dedicated_admin_global_model_crud_panel(self):
-        root = Path(__file__).resolve().parents[1]
-        app_js = (root / "telegram_comfyui_selfie" / "static" / "app.js").read_text(encoding="utf-8")
-        index_html = (root / "telegram_comfyui_selfie" / "static" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('id="global-model-manager"', index_html)
-        self.assertIn("全局模型配置", index_html)
-        global_section = app_js.split("async function loadGlobalModels", 1)[1].split("async function loadModels", 1)[0]
-        self.assertIn("available_global_models", global_section)
-        self.assertIn('id="global-model-profile-select"', global_section)
-        self.assertIn('id="global-model-new"', global_section)
-        self.assertIn('id="global-model-save"', global_section)
-        self.assertIn('id="global-model-delete"', global_section)
-        self.assertIn('const body = { _scope: "global" }', global_section)
-        self.assertIn('name="thinking_effort"', global_section)
-        self.assertIn('"timeout", "thinking_effort"', global_section)
-        self.assertIn("${thinkingEffortOptions()}", global_section)
-        self.assertIn("Kimi K2.7 Code 不允许 none", global_section)
-        self.assertIn("Kimi K3 原生档位为 low、high、max", global_section)
-        self.assertIn('method: "POST"', global_section)
-        self.assertIn('?scope=global`, { method: "DELETE" }', global_section)
-        self.assertIn('if (name === "settings" && state.auth?.role === "admin") loadGlobalModels()', app_js)
-
-    def test_config_sampling_params_switch_controls_detail_panel(self):
-        app_js = (Path(__file__).resolve().parents[1] / "telegram_comfyui_selfie" / "static" / "app.js").read_text(encoding="utf-8")
-        self.assertIn('["llm_sampling_params_enabled", "自定义模型采样参数", "bool"]', app_js)
-        for key in (
-            "chat_llm_temperature",
-            "chat_llm_top_p",
-            "chat_llm_frequency_penalty",
-            "chat_llm_presence_penalty",
-            "image_llm_temperature_scene",
-            "llm_temperature_scene",
-        ):
-            self.assertRegex(app_js, rf'\["{key}"[^\n]+"sampling-detail"\]')
-        self.assertIn('panel.dataset.configDetails = "sampling"', app_js)
-        self.assertIn("samplingPanel.hidden = !expanded", app_js)
-        self.assertIn('samplingToggle.addEventListener("change", syncSamplingDetails)', app_js)
-
     def test_create_oc_help_includes_template(self):
         async def run():
             svc = self.make_service()
@@ -2171,13 +2100,13 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
         dynamic = messages[-2]["content"]
 
         self.assertIn("照片记录", messages[0]["content"])
-        self.assertIn("回复格式", messages[0]["content"])
+        self.assertIn("<fmt>", messages[0]["content"])
         self.assertNotIn("发图节奏规则", messages[0]["content"])
         self.assertIn("对话控制", stable)
         self.assertIn("纯度指令", stable)
         self.assertIn("回复长度", stable)
         # 语言理解规则只对偏保守角色（purity>=5）注入
-        self.assertIn("语言理解规则", stable)
+        self.assertIn("<read>", stable)
         # 发图节奏不再写进对话 prompt，交给 judge
         self.assertNotIn("发图频率", stable)
         self.assertNotIn("纯度指令", dynamic)
@@ -2194,7 +2123,11 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
         open_messages = svc._build_chat_messages(sid, "继续")
         open_history_start = next(i for i, msg in enumerate(open_messages) if msg.get("content") == "用户消息 0")
         open_stable = "\n".join(m["content"] for m in open_messages[1:open_history_start] if m.get("role") == "system")
-        self.assertNotIn("语言理解规则", open_stable)
+        self.assertNotIn("<read>", open_stable)
+        # 低纯度角色改注入成人向桥段（<sys>/<agency>/<adult>），与 <read> 互斥。
+        self.assertIn("<sys>", open_stable)
+        self.assertIn("<agency>", open_stable)
+        self.assertIn("<adult>", open_stable)
 
         svc.config["selfie_frequency"] = "关闭"
         closed = svc._build_chat_messages(sid, "继续")
@@ -3114,7 +3047,8 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
             messages = planner.await_args.args[0]
             system_messages = [m["content"] for m in messages if m.get("role") == "system"]
             self.assertTrue(any(temporary_prompt in text for text in system_messages))
-            self.assertTrue(any("caption 必须写成单段单行" in text for text in system_messages))
+            # caption 规则仍随固定协议进入规划器。
+            self.assertTrue(any("单段单行" in text for text in system_messages))
 
         asyncio.run(run())
 
@@ -4603,7 +4537,9 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
             self.assertIn("本次具体话题引导", joined)
             self.assertIn("摄影集里一张雨夜街景", joined)
             self.assertIn("话题锚点", joined)
-            self.assertIn("一般不超过 60 字", joined)
+            # caption 长度不设数字上限，避免压字数变成汇报语气。
+            self.assertNotIn("一般不超过 60 字", joined)
+            self.assertNotIn("上限 150 字", joined)
         asyncio.run(run())
 
     def test_scheduled_push_planner_injects_today_life_candidates(self):
@@ -10425,11 +10361,15 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
                 )
 
             reply_body, internal_body, provider_default_body = captured
-            # 采样开关不影响工具/消息内容；HTTP 对象键顺序不是供应商缓存契约。
+            # 采样开关不影响工具；当前 profile 的固定附加规则与消息内容保持独立。
             for body in (reply_body, provider_default_body):
                 self.assertEqual(body["tools"], tools)
                 self.assertEqual(body["tool_choice"], "auto")
-            self.assertEqual(reply_body["messages"], [{"role": "user", "content": "hi"}])
+            profile_prompt = svc.config["global_model_profiles"]["deepseek-v4.1-flash"]["extra_prompt"]
+            self.assertEqual(reply_body["messages"], [
+                {"role": "system", "content": profile_prompt},
+                {"role": "user", "content": "hi"},
+            ])
             self.assertEqual(reply_body["temperature"], 0.9)
             self.assertEqual(reply_body["top_p"], 0.92)
             self.assertEqual(reply_body["frequency_penalty"], 0.4)
@@ -11546,31 +11486,20 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
         self.assertIn("off-frame partner", pos_lower)
 
     def test_chat_static_block_is_lean_and_focus_rules_sit_in_dynamic_tail(self):
-        """静态块只留格式/工具/照片记录三条；对话推进与事实优先级是元指令，放在 user 前的动态尾部末段。"""
+        """静态块只放跨角色稳定规则；元指令（<focus>）固定在动态尾部末段、紧贴 user。"""
         svc = self.make_service()
         sid = "telegram:1"
         messages = svc._build_chat_messages(sid, "测试")
         static = messages[0]["content"]
         tail = messages[-2]["content"]
         self.assertEqual(messages[-2]["role"], "system")
-        self.assertIn("回复格式", static)
-        self.assertIn("像真人发消息一样", static)
-        self.assertIn("示例二", static)
-        self.assertIn("照片记录", static)
-        self.assertNotIn("必须单独放在", static)
-        self.assertNotIn("对话推进规则", static)
-        self.assertNotIn("文爱/性爱语言规则", static)
-        self.assertNotIn("换装持久化", static)
-        self.assertNotIn("不是表白或调情", static)
         self.assertLess(len(static), 700)
-        self.assertIn("对话推进规则", tail)
-        self.assertIn("事实来源优先级", tail)
-        self.assertIn("低优先级背景不能覆盖高优先级事实", tail)
-        self.assertIn("直接接续用户的新话题", tail)
-        self.assertIn("不要反复提及", tail)
-        self.assertIn("先判断核心意图", tail)
-        # 元指令必须是尾部最后一段，紧贴 user
-        self.assertTrue(tail.rstrip().endswith("不要把推测说成已经发生。"))
+        # 分层不变量：元指令不得出现在静态前缀，必须是尾部最后一段。
+        self.assertNotIn("<focus>", static)
+        self.assertNotIn("<intimate>", static)
+        self.assertNotIn("<read>", static)
+        self.assertIn("<focus>", tail)
+        self.assertTrue(tail.rstrip().endswith("</focus>"))
         # 工具触发细节以 tools schema 为单一来源
         tools_text = json.dumps(svc._chat_tools_schema(), ensure_ascii=False)
         self.assertIn("半脱/破损/脱下/恢复正常时必须调用", tools_text)
@@ -11587,28 +11516,28 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
         ])
 
         plain = svc._build_chat_messages(sid, "晚饭吃什么")
-        self.assertNotIn("文爱/性爱语言规则", "\n".join(m.get("content", "") for m in plain))
+        self.assertNotIn("<intimate>", "\n".join(m.get("content", "") for m in plain))
 
         explicit = svc._build_chat_messages(sid, "（直接插入抽插）")
         tail = explicit[-2]["content"]
-        self.assertIn("文爱/性爱语言规则", tail)
-        self.assertIn("激烈抽插不超过15字", tail)
-        self.assertIn("每轮至少1个拟声词，激烈阶段至少2个", tail)
+        self.assertIn("<intimate>", tail)
+        self.assertIn("stage4 律动: 总量<=15字", tail)
+        self.assertIn("每轮至少1个拟声 激烈阶段至少2个", tail)
         self.assertIn("失语优先", tail)
-        self.assertNotIn("文爱/性爱语言规则", explicit[0]["content"])
-        self.assertLess(tail.index("文爱/性爱语言规则"), tail.index("对话推进规则"))
+        self.assertNotIn("<intimate>", explicit[0]["content"])
+        self.assertLess(tail.index("<intimate>"), tail.index("<focus>"))
 
         session_schema.set_chat_history(state, [
             {"role": "user", "content": "（把她压在床上抽插）"},
             {"role": "assistant", "content": "「哈啊……」"},
         ])
         recent = svc._build_chat_messages(sid, "嗯")
-        self.assertIn("文爱/性爱语言规则", recent[-2]["content"])
+        self.assertIn("<intimate>", recent[-2]["content"])
 
         session_schema.set_chat_history(state, [])
         session_schema.set_nudity(state, "completely nude", at=time.time())
         nude = svc._build_chat_messages(sid, "早安")
-        self.assertIn("文爱/性爱语言规则", nude[-2]["content"])
+        self.assertIn("<intimate>", nude[-2]["content"])
 
     def test_history_system_records_are_compacted_for_prompt(self):
         """旧照片保留实际场景，衣橱记录压成一行；相邻衣橱只留最后一条。"""

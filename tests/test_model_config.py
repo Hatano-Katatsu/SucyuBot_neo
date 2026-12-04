@@ -161,6 +161,10 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
             self.assertNotIn("base_url", profile, f"{pid} 不应自带 Base URL")
         self.assertEqual(DEFAULT_CONFIG["default_chat_model_profile"], "deepseek-v4.1-flash")
         self.assertEqual(DEFAULT_CONFIG["default_fast_model_profile"], "deepseek-v4-flash")
+        deepseek_prompt = profiles["deepseek-v4.1-flash"]["extra_prompt"]
+        self.assertIn("我守着", deepseek_prompt)
+        self.assertIn("你自己信吗", deepseek_prompt)
+        self.assertNotIn("允许同样简单直接地回答", deepseek_prompt)
 
     def test_default_chat_max_tokens_is_high_enough_for_thinking(self):
         svc = self.make_service()
@@ -398,6 +402,7 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
                     "model": "reasoning-model",
                     "protocol": "gemini",
                     "thinking_effort": "high",
+                    "extra_prompt": "只修正这个模型的口癖。",
                 },
                 match_info={"profile_id": "effort-model"},
             ))
@@ -405,6 +410,7 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
             self.assertTrue(json.loads(response.text)["ok"])
             profile = svc.config["global_model_profiles"]["effort-model"]
             self.assertEqual(profile["thinking_effort"], "high")
+            self.assertEqual(profile["extra_prompt"], "只修正这个模型的口癖。")
             svc.reload_config_from_disk()
             resolved = svc._resolved_llm_config("chat", "")
             self.assertTrue(resolved["thinking"])
@@ -590,6 +596,80 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
             content = call.args[0][1]["content"]
             self.assertEqual(content[1]["type"], "image_url")
             self.assertTrue(content[1]["image_url"]["url"].startswith("data:image/png;base64,"))
+
+        asyncio.run(run())
+
+    def test_profile_extra_prompt_is_scoped_and_sent_before_current_input(self):
+        async def run():
+            svc = self.make_service()
+            svc.config["global_model_profiles"] = {
+                "chat-model": {
+                    "base_url": "https://models.example/v1",
+                    "api_key": "secret",
+                    "model": "chat-model",
+                    "extra_prompt": "避免深沉腔，直接回应。",
+                },
+                "fast-model": {
+                    "base_url": "https://models.example/v1",
+                    "api_key": "secret",
+                    "model": "fast-model",
+                    "extra_prompt": "严格保持结构化输出。",
+                },
+            }
+            svc.config["default_chat_model_profile"] = "chat-model"
+            svc.config["default_fast_model_profile"] = "fast-model"
+            captured = []
+
+            class FakeResponse:
+                status = 200
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, exc_type, exc, tb):
+                    return False
+
+            class FakeSession:
+                def __init__(self, *args, **kwargs):
+                    pass
+
+                async def __aenter__(self):
+                    return self
+
+                async def __aexit__(self, exc_type, exc, tb):
+                    return False
+
+                def post(self, url, **kwargs):
+                    captured.append(copy.deepcopy(kwargs["json"]))
+                    return FakeResponse()
+
+            output = {"choices": [{"message": {"content": "ok"}}], "usage": {}}
+            original = [
+                {"role": "system", "content": "stable"},
+                {"role": "system", "content": "dynamic"},
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "old reply"},
+                {"role": "user", "content": "current"},
+            ]
+            with patch("telegram_comfyui_selfie.llm_runtime.aiohttp.ClientSession", FakeSession), \
+                 patch("telegram_comfyui_selfie.llm_runtime.read_limited_json", AsyncMock(return_value=output)):
+                await svc._call_llm_messages(original, purpose="chat", session_id="telegram:1")
+                await svc._call_llm_messages(
+                    [{"role": "system", "content": "task"}, {"role": "user", "content": "input"}],
+                    purpose="fast",
+                    session_id="telegram:1",
+                )
+
+            chat_messages = captured[0]["messages"]
+            self.assertEqual([item["content"] for item in chat_messages[:4]], [
+                "stable", "dynamic", "避免深沉腔，直接回应。", "hello",
+            ])
+            self.assertEqual(chat_messages[-1]["content"], "current")
+            self.assertNotIn("extra_prompt", original[0])
+            self.assertEqual(
+                [item["content"] for item in captured[1]["messages"]],
+                ["task", "严格保持结构化输出。", "input"],
+            )
 
         asyncio.run(run())
 

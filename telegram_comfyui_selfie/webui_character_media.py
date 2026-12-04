@@ -22,10 +22,10 @@ def _avatar_scene_from_character(character: dict[str, Any]) -> tuple[str, str]:
     role = character.get("role_name") or ""
     series = character.get("series") or ""
     persona = compact_text_for_avatar(character.get("persona") or "", 180)
-    relationship = compact_text_for_avatar(character.get("relationship") or "", 120)
     scene_parts = [
-        "single character avatar portrait",
+        "third-person single character avatar portrait photographed by someone else",
         "upper body, shoulders visible, centered composition",
+        "only the character is visible and every visible hand belongs to the character",
         "looking at viewer, calm natural expression",
         "clean simple background, no text, no logo, no UI",
         f"character name/reference: {name}",
@@ -36,8 +36,6 @@ def _avatar_scene_from_character(character: dict[str, Any]) -> tuple[str, str]:
         scene_parts.append(f"series/source: {series}")
     if persona:
         scene_parts.append(f"personality mood: {persona}")
-    if relationship:
-        scene_parts.append(f"relationship tone: {relationship}")
     appearance_parts = [
         character.get("count") or "",
         character.get("visual_character") or "",
@@ -96,8 +94,10 @@ async def _generate_character_avatar_locked(service, sid: str, character_id: str
             scene,
             session_id=sid,
             one_shot_appearance=one_shot,
+            partner_in_frame=False,
             device_in_frame=False,
             orientation="2:3",
+            view="portrait",
         )
     except Exception as exc:
         service._ulog(sid, "ERROR", f"CHARACTER_AVATAR_FAILED character={character_id} error={exc}")
