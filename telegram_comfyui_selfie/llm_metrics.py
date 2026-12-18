@@ -92,7 +92,7 @@ def request_observation(body: dict[str, Any], url: str, headers: dict[str, str])
     system = body.get("systemInstruction") or body.get("system")
     if system:
         messages = [{"role": "system", "content": system}, *messages]
-    route = headers.get("x-opencode-session")
+    route = headers.get("CommandCode-Session-Id") or headers.get("x-opencode-session")
     return {
         "layout_version": PROMPT_LAYOUT_VERSION,
         "endpoint": endpoint_identity(url),

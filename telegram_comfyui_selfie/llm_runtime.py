@@ -14,7 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import aiohttp
 
-from .llm_metrics import cache_usage, endpoint_identity, request_observation, token_count
+from .llm_metrics import cache_usage, endpoint_identity, fingerprint, request_observation, token_count
 from .http_limits import read_limited_json, read_limited_text, response_limit
 from .llm_protocols import native_api_base, native_endpoint, native_headers, native_request, native_response, normalize_llm_protocol
 from .model_channels import normalize_channel_proxy
@@ -51,30 +51,24 @@ def _openai_chat_completions_url(value: Any) -> str:
     return urlunsplit((parsed.scheme, parsed.netloc, path, parsed.query, parsed.fragment))
 
 
-def _opencode_session_id(session_id: str) -> str:
-    """为 OpenCode Go 端点推导稳定会话 ID（同一会话内恒定，便于路由与提示缓存）。"""
-    raw = str(session_id or "").strip() or "task"
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip("-") or "task"
-    return f"sucyubot-{cleaned}"
-
-
-def _opencode_extra_headers(api_base: Any, session_id: str) -> dict[str, str]:
-    """OpenCode Go 要求所有请求携带 x-opencode-session 与专属 User-Agent。
-
-    参见 https://opencode.ai/docs/go/：缺少会话头会被拒绝路由
-    （"Request is missing x-opencode-session and cannot be routed efficiently"）。
-    非 opencode.ai 端点返回空字典，不影响其他提供商。
-    """
+def _provider_session_headers(api_base: Any, session_id: str) -> dict[str, str]:
+    """只给对应网关发送会话头，同一会话跨工具轮与重试保持稳定。"""
     try:
-        host = (urlsplit(str(api_base or "")).hostname or "").lower()
+        host = (urlsplit(str(api_base or "")).hostname or "").rstrip(".")
     except ValueError:
         return {}
-    if "opencode.ai" not in host:
+    raw = str(session_id or "").strip()
+    if host == "commandcode.ai" or host.endswith(".commandcode.ai"):
+        name = "CommandCode-Session-Id"
+        # 避免直接发送 Telegram ID，也避免长会话名截断或清洗后撞名。
+        value = fingerprint(raw) if raw else "task"
+    elif host == "opencode.ai" or host.endswith(".opencode.ai"):
+        name = "x-opencode-session"
+        # 保持已有 OpenCode 路由。
+        value = re.sub(r"[^A-Za-z0-9._-]+", "-", raw).strip("-") or "task"
+    else:
         return {}
-    return {
-        "x-opencode-session": _opencode_session_id(session_id),
-        "User-Agent": "SucyuBot/1.0",
-    }
+    return {name: f"sucyubot-{value}", "User-Agent": "SucyuBot/1.0"}
 
 
 def _openai_models_url(value: Any) -> str:
@@ -1220,12 +1214,11 @@ class LLMRuntimeMixin:
             "Accept-Encoding": "gzip, deflate",
         }
         tools_for_response = body.get("tools")
-        if protocol == "openai":
-            request_headers.update(_opencode_extra_headers(api_base, session_id))
-        else:
+        if protocol != "openai":
             del request_headers["Authorization"]
             request_headers.update(native_headers(api_base, protocol, api_key))
             body = native_request(body, request_messages, protocol, api_base, thinking, thinking_effort)
+        request_headers.update(_provider_session_headers(api_base, session_id))
         observation = request_observation(body, request_url, request_headers)
         logical_request_id = uuid.uuid4().hex
         for attempt in range(2):

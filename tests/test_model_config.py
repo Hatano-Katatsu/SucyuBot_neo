@@ -854,6 +854,7 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
                 continuation, off = captured[1][2], captured[2][2]
                 self.assertEqual(headers["Authorization"], "Bearer TEST_KEY")
                 if protocol == "gemini":
+                    self.assertNotIn("CommandCode-Session-Id", headers)
                     self.assertEqual(url, "https://api.teamorouter.com/v1beta/models/gemini-4-hydrogen:generateContent")
                     self.assertEqual(body["systemInstruction"]["parts"], [{"text": "Opening instruction"}])
                     self.assertEqual(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "MEDIUM")
@@ -863,6 +864,10 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
                     self.assertEqual(off["generationConfig"]["thinkingConfig"]["thinkingLevel"], "LOW")
                 else:
                     self.assertEqual(url, "https://api.commandcode.ai/provider/v1/messages")
+                    self.assertTrue(headers["CommandCode-Session-Id"])
+                    self.assertEqual({h["CommandCode-Session-Id"] for _, h, _ in captured},
+                                     {headers["CommandCode-Session-Id"]})
+                    self.assertNotIn("x-opencode-session", headers)
                     self.assertEqual(headers["anthropic-version"], "2023-06-01")
                     self.assertEqual(body["output_config"], {"effort": "medium"})
                     self.assertNotIn("temperature", body)
@@ -872,14 +877,15 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
                     self.assertEqual(off["thinking"], {"type": "adaptive"})
                     self.assertEqual(off["output_config"], {"effort": "low"})
 
-    def test_opencode_endpoint_sends_session_header_and_custom_user_agent(self):
-        """OpenCode Go 端点必须携带 x-opencode-session 与专属 User-Agent。"""
+    def test_provider_session_headers_and_custom_user_agent(self):
+        """仅给匹配的网关发送对应会话头，跨请求稳定，不同对话彼此隔离。"""
         async def run():
-            from telegram_comfyui_selfie.llm_runtime import _opencode_extra_headers
+            from telegram_comfyui_selfie.llm_metrics import request_observation
+            from telegram_comfyui_selfie.llm_runtime import _provider_session_headers
 
-            # 非 opencode.ai 端点不附加任何额外请求头。
-            self.assertEqual(_opencode_extra_headers("https://api.example.com/v1", "telegram:1"), {})
-            self.assertEqual(_opencode_extra_headers("", "telegram:1"), {})
+            for url in ("", "https://api.example.com/v1", "https://opencode.ai.example/v1",
+                        "https://commandcode.ai@example.com/v1", "https://notcommandcode.ai"):
+                self.assertEqual(_provider_session_headers(url, "telegram:1"), {})
 
             svc = self.make_service()
             svc.config["global_model_profiles"] = {
@@ -935,12 +941,28 @@ class ModelProfileTestCase(ServiceFixtureMixin, unittest.TestCase):
                     purpose="fast",
                     session_id="",
                 )
+                base = "https://api.commandcode.ai/provider/v1"
+                svc.config["global_model_profiles"]["go"]["base_url"] = base
+                for sid in ("telegram:42", "telegram:42", "telegram:43", "长" * 500):
+                    await svc._call_llm_messages(
+                        [{"role": "user", "content": "hello"}], purpose="chat", session_id=sid,
+                    )
 
             self.assertEqual(captured[0]["x-opencode-session"], "sucyubot-telegram-42")
             # 同一会话内会话 ID 必须稳定，供服务端优化路由与提示缓存。
             self.assertEqual(captured[0]["x-opencode-session"], captured[1]["x-opencode-session"])
             self.assertEqual(captured[0]["User-Agent"], "SucyuBot/1.0")
             self.assertEqual(captured[2]["x-opencode-session"], "sucyubot-task")
+            self.assertNotIn("CommandCode-Session-Id", captured[0])
+            ids = [h["CommandCode-Session-Id"] for h in captured[3:]]
+            self.assertEqual(ids[0], ids[1])
+            self.assertEqual(len(set(ids)), 3)
+            for h in captured[3:]:
+                self.assertNotIn("x-opencode-session", h)
+                self.assertRegex(h["CommandCode-Session-Id"], r"^[!-~]{1,256}$")
+                observed = request_observation({}, base, h)
+                self.assertTrue(observed["route_hash"])
+                self.assertNotIn(h["CommandCode-Session-Id"], str(observed))
 
         asyncio.run(run())
 
