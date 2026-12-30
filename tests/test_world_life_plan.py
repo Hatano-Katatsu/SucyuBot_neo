@@ -1237,6 +1237,7 @@ class WorldLifePlanTestCase(ServiceFixtureMixin, unittest.TestCase):
             session_schema.set_character_value(state, "custom_character", "小雨")
             session_schema.set_character_value(state, "custom_role_name", "见习画师")
             session_schema.set_character_value(state, "custom_character_occupation", "插画师")
+            session_schema.set_character_value(state, "custom_spatial_relationship", "目前独居且以自由接稿为主，与用户是异地恋人")
             session_schema.set_character_value(state, "custom_scheduled_persona", "敏感、要强，害怕自己的作品没人看见。")
             session_schema.set_chat_history(state, [
                 {"role": "user", "content": "你上次说想把画册做出来。"},
@@ -1292,6 +1293,9 @@ class WorldLifePlanTestCase(ServiceFixtureMixin, unittest.TestCase):
             self.assertIn("Infer that core drive yourself", system)
             self.assertIn("inside the character's point of view", system)
             self.assertIn("output JSON only", system)
+            self.assertIn("Life setup is an important reference for route planning", system)
+            self.assertIn("Life setup (current living state and relationship with the user)", user)
+            self.assertIn("目前独居且以自由接稿为主，与用户是异地恋人", user)
             self.assertIn("维系感情", system)
             self.assertIn("Manual goal rewrite mode", system)
             self.assertIn("complete long_goals and complete mid_goals arrays", system)

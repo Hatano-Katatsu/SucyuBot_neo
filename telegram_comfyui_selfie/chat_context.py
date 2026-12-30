@@ -979,7 +979,7 @@ class ChatContextMixin:
         persona = self._get_effective_persona(session_id, include_appearance=False)
         role_name, bot_name, bot_self_name = self._session_role_identity(session_id)
         relationship = self._get_session_cfg(session_id, "spatial_relationship", "")
-        rel_line = f"你和用户的关系: {str(relationship).strip()}。\n" if str(relationship).strip() else ""
+        rel_line = f"你的生活设定（当前生活状态与用户关系）: {str(relationship).strip()}。\n" if str(relationship).strip() else ""
         user_address = self._get_session_cfg(session_id, "user_address", "")
         address_line = f"你通常称呼用户为「{str(user_address).strip()}」。\n" if str(user_address).strip() else ""
 

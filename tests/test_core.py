@@ -5161,9 +5161,9 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
             self.assertEqual(state["custom_character_day_anchor"], "school")
             self.assertEqual(state["custom_spatial_relationship"], "青梅竹马")
             self.assertEqual(state["saved_characters"]["天童爱丽丝"]["occupation"], "学生")
-            # 关系注入聊天系统提示
+            # 生活设定注入聊天系统提示
             system = "\n".join(m["content"] for m in svc._build_chat_messages(sid, "你好") if m.get("role") == "system")
-            self.assertIn("你和用户的关系: 青梅竹马", system)
+            self.assertIn("你的生活设定（当前生活状态与用户关系）: 青梅竹马", system)
             # 没填城市时提醒补槽位
             text = svc.send_message.await_args.args[1]
             self.assertIn("还差", text)

@@ -1176,7 +1176,7 @@ async def plan_roleplay_image(
             logger.debug("render wardrobe item states into planner appearance failed", exc_info=True)
     prompt_prefs = service._prompt_scene_preferences(session_id) if hasattr(service, "_prompt_scene_preferences") else {}
     spatial = service._get_session_cfg(session_id, "spatial_relationship", DEFAULT_CONFIG["spatial_relationship"])
-    spatial_line = f"默认物理空间关系: {spatial}\n" if str(spatial).strip() else ""
+    spatial_line = f"生活设定（当前生活状态与用户关系；其中的空间信息用于视角判断）: {spatial}\n" if str(spatial).strip() else ""
     if hasattr(service, "_session_role_identity"):
         role_name, bot_name, bot_self_name = service._session_role_identity(session_id)
     else:

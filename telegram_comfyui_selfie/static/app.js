@@ -190,7 +190,7 @@ const characterFieldSections = [
     ["allow_change_appearance", "自动换装", "tristate", "half"],
   ]],
   ["生活与剧情", [
-    ["relationship", "空间关系", "textarea", "wide"],
+    ["relationship", "生活设定", "textarea", "wide"],
     ["age_stage", "年龄段", "select:,minor,adult", "third"],
     ["occupation", "职业", "text", "third"],
     ["day_anchor", "白天去向", "select:,company,school,factory,farm,construction,medical,retail,delivery,driver,home,flexible", "third"],
@@ -760,7 +760,12 @@ function inputFor([key, label, type, layout], values) {
   }
   input.id = fieldId;
   input.name = key;
-  if (key === "nsfw_mode") {
+  if (key === "relationship") {
+    const hint = document.createElement("p");
+    hint.className = "field-hint";
+    hint.textContent = "描述人物当前的生活状态、居住或工作处境，以及与用户的关系；作为生成角色动线的重要参考。";
+    extraNodes.push(hint);
+  } else if (key === "nsfw_mode") {
     const hint = document.createElement("p");
     hint.className = "field-hint";
     hint.textContent = "主动提供 explicit 图片与文案，并让动线生成成人剧情。";

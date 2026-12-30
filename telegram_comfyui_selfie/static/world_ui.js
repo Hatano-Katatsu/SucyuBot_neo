@@ -526,7 +526,7 @@ function renderWorldRoute(world) {
   const up = current.user_place;
   const userPlace = up ? `${up.co_located ? "🤝 同处 · " : ""}${up.label}${up.text ? ` · ${up.text}` : ""}${up.updated_ago ? ` · ${up.updated_ago}` : ""}` : "未知";
   const constraints = (current.constraints || []).map(item => `<li>${escapeHtml(item)}</li>`).join("");
-  const override = current.spatial_override ? `<div class="note-line"><strong>额外空间关系</strong><span>${escapeHtml(current.spatial_override)}</span></div>` : "";
+  const override = current.spatial_override ? `<div class="note-line"><strong>生活设定</strong><span>${escapeHtml(current.spatial_override)}</span></div>` : "";
 
   box.innerHTML = `
     <div class="world-summary">

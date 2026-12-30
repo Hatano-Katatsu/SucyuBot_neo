@@ -707,7 +707,7 @@ function renderCharacterForm() {
     characterPill("对话名", char.bot_name || "-"),
     characterPill("自称", char.bot_self_name || "-"),
     characterPill("称呼用户", char.user_address || "-"),
-    characterPill("关系", char.relationship || "-"),
+    characterPill("生活设定", char.relationship || "-"),
     characterPill("作息", characterScheduleSummary(char)),
     characterPill("画风", char.style || "不注入"),
     characterPill("纯良度", char.purity ?? "-"),

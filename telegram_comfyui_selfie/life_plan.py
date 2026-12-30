@@ -179,6 +179,7 @@ class LifePlanMixin:
             memories = []
         materials = {
             "persona": persona,
+            "life_setup": str(card.get("relationship") or "").strip(),
             "life_profile": copy.deepcopy(life_profile),
             "character_card": copy.deepcopy(card),
             "imported_world": copy.deepcopy(self._imported_world(session_id, card)) if hasattr(self, "_imported_world") else {},
@@ -954,6 +955,7 @@ class LifePlanMixin:
         materials = copy.deepcopy(snapshot.get("materials") or {}) if isinstance(snapshot, dict) else {}
         materials["fresh_diary"] = {"date": diary_date, "content": diary}
         materials.setdefault("persona", "")
+        materials.setdefault("life_setup", "")
         materials.setdefault("life_profile", {})
         materials.setdefault("history_summary", "")
         materials.setdefault("recent_context", [])
@@ -981,6 +983,7 @@ class LifePlanMixin:
                 memory_lines.append(f"- [{memory.get('kind', 'event')}/重要度{memory.get('importance', 3)}] {_compact_text(memory.get('summary'), 240)}")
         return (
             f"Persona:\n{materials.get('persona') or 'none'}\n\n"
+            f"Life setup (current living state and relationship with the user):\n{materials.get('life_setup') or 'none'}\n\n"
             f"Life profile:\n{json.dumps(materials.get('life_profile') or {}, ensure_ascii=False)}\n\n"
             f"Character history summary:\n{materials.get('history_summary') or 'none'}\n\n"
             "Recent chat context (role legend: user = human user; assistant = the current bot roleplay character):\n"
@@ -1119,6 +1122,7 @@ class LifePlanMixin:
             "Do NOT wrap fields inside a goal/long_goal/mid_goal sub-object. Keep each motivation under 60 chars. "
             "today_events item fields: {id, continuity_id, time_hint(morning/noon/afternoon/evening/night), text, place_key, related_mid_id, status(planned/done/skipped/derailed)}. "
             "For the same ongoing matter copy its previous continuity_id across days, even when wording or time changes; a genuinely new matter leaves it empty.\n"
+            "Life setup is an important reference for route planning: use the character's current living state, home/work situation and relationship with the user to choose believable places, daily activities and relationship scenes. "
             "Rules: long_goals max 3, mid_goals max 4, today_events max 5. Each mid goal must have a parent_id from active long_goals. "
             "If you output more than one long goal, they must come from genuinely different dimensions. Do not create three paraphrases of the same relationship/companionship need. "
             "Select only dimensions that fit the character; you do not need to cover every example dimension. "

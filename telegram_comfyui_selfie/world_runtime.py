@@ -696,7 +696,7 @@ class WorldRuntimeMixin:
         parts = []
         if hasattr(self, "_get_effective_persona"):
             parts.append(self._get_effective_persona(session_id))
-        for key in ("role_name", "bot_name"):
+        for key in ("role_name", "bot_name", "spatial_relationship"):
             val = self._get_session_cfg(session_id, key, "")
             if val:
                 parts.append(str(val))
@@ -1400,7 +1400,7 @@ class WorldRuntimeMixin:
             lines.append(f"- 角色身份: {identity}")
         lines.append(f"- 地点来源: {world['catalog_source']}")
         if world.get("spatial_override"):
-            lines.append(f"- 额外空间设定: {world['spatial_override']}（作为高级覆盖项，不替代自动动线）")
+            lines.append(f"- 生活设定: {world['spatial_override']}（当前生活状态与用户关系；作为动线判断的重要参考，当前对话明确地点优先）")
         lines.append(
             "当前对话已建立的地点优先：如果对话里你已经处在某个地点（在家、在车站、在仓库等），或刚说过自己在哪，"
             "就保持那个地点不变，不要因为尾部动线预判显示的时间点不同而擅自挪到别处。"
@@ -1523,7 +1523,7 @@ class WorldRuntimeMixin:
             f"- 地点来源: {world['catalog_source']}",
         ]
         if world.get("spatial_override"):
-            lines.append(f"- 额外空间设定: {world['spatial_override']}（作为高级覆盖项，不替代自动动线）")
+            lines.append(f"- 生活设定: {world['spatial_override']}（当前生活状态与用户关系；作为动线判断的重要参考，当前对话明确地点优先）")
         return "\n".join(lines)
 
     def _normalize_city_place_payload(self, payload: Any) -> dict[str, list[str]]:
