@@ -229,6 +229,7 @@ def create_web_app(service) -> web.Application:
     app.router.add_post("/api/world/{session_id:.+}/places/refresh", api_world_refresh_places)
     app.router.add_put("/api/world/{session_id:.+}/character-interaction", api_world_character_interaction_update)
     app.router.add_post("/api/world/{session_id:.+}/life-plan", api_world_life_plan_generate)
+    app.router.add_patch("/api/world/{session_id:.+}/life-plan/events/{event_id:[^/]+}", api_world_life_plan_event_update)
     app.router.add_post("/api/world/{session_id:.+}/life-plan/goals", api_world_life_plan_goal_create)
     app.router.add_patch("/api/world/{session_id:.+}/life-plan/goals/{kind:[^/]+}/{goal_id:[^/]+}", api_world_life_plan_goal_update)
     app.router.add_delete("/api/world/{session_id:.+}/life-plan/goals/{kind:[^/]+}/{goal_id:[^/]+}", api_world_life_plan_goal_delete)
@@ -637,6 +638,13 @@ def build_catalog_preview(service, city: str) -> dict[str, Any]:
     }
 
 
+def serialize_life_plan_place_options() -> list[dict[str, str]]:
+    return [
+        {"key": key, "label": str(meta.get("label") or key)}
+        for key, meta in sorted(PLACE_TYPES.items(), key=lambda item: str(item[1].get("label") or item[0]))
+    ]
+
+
 def serialize_life_plan_preview(service, session_id: str) -> dict[str, Any]:
     enabled = service._life_plan_enabled(session_id) if hasattr(service, "_life_plan_enabled") else False
     character_key = active_context_character_key(service, session_id)
@@ -653,6 +661,7 @@ def serialize_life_plan_preview(service, session_id: str) -> dict[str, Any]:
             "long_goals": [],
             "mid_goals": [],
             "today": {"date": "", "texture": "", "events": []},
+            "place_options": serialize_life_plan_place_options(),
         }
 
     payload = row.get("payload") if isinstance(row, dict) else {}
@@ -715,6 +724,7 @@ def serialize_life_plan_preview(service, session_id: str) -> dict[str, Any]:
             "texture": str(today.get("texture") or ""),
             "events": events,
         },
+        "place_options": serialize_life_plan_place_options(),
     }
 
 
@@ -1538,8 +1548,11 @@ async def api_world_life_plan_generate(request: web.Request):
         payload = {}
     instruction = str(payload.get("instruction") or "").strip() if isinstance(payload, dict) else ""
     regenerate_goals = bool(isinstance(payload, dict) and payload.get("regenerate_goals"))
+    regenerate_level = str(payload.get("regenerate_level") or "").strip().lower() if isinstance(payload, dict) else ""
     async with character_operation_lock(service, sid):
-        if (instruction or regenerate_goals) and hasattr(service, "regenerate_life_plan_goals"):
+        if regenerate_level in {"mid", "today"} and hasattr(service, "regenerate_life_plan_level"):
+            result = await service.regenerate_life_plan_level(sid, regenerate_level, instruction=instruction)
+        elif (instruction or regenerate_goals) and hasattr(service, "regenerate_life_plan_goals"):
             result = await service.regenerate_life_plan_goals(
                 sid,
                 instruction=instruction,
@@ -1570,6 +1583,29 @@ async def _world_life_plan_response(service, sid: str, extra: dict[str, Any] | N
     if extra:
         payload.update(extra)
     return json_ok(payload)
+
+
+async def api_world_life_plan_event_update(request: web.Request):
+    service = service_from(request)
+    sid = request.match_info["session_id"]
+    if not _session_allowed(request, sid):
+        return json_error("无权访问此会话", status=403)
+    if not hasattr(service, "upsert_life_plan_event"):
+        return json_error("今日片段编辑功能不可用", status=409)
+    try:
+        payload = await request.json()
+    except Exception:
+        return json_error("请求体必须是 JSON")
+    if not isinstance(payload, dict):
+        return json_error("请求体必须是对象")
+    async with character_operation_lock(service, sid):
+        try:
+            row = service.upsert_life_plan_event(sid, request.match_info["event_id"], payload)
+        except KeyError:
+            return json_error("今日片段不存在", status=404)
+        except ValueError as exc:
+            return json_error(str(exc))
+    return await _world_life_plan_response(service, sid, {"life_plan_row": row})
 
 
 async def api_world_life_plan_goal_create(request: web.Request):

@@ -14,6 +14,7 @@ from telegram_comfyui_selfie.image_planning import plan_roleplay_image
 from telegram_comfyui_selfie.webui import (
     api_world_character_interaction_update,
     api_world_life_plan_generate,
+    api_world_life_plan_event_update,
     api_world_life_plan_goal_create,
     api_world_life_plan_goal_delete,
     api_world_life_plan_goal_update,
@@ -1472,6 +1473,130 @@ class WorldLifePlanTestCase(ServiceFixtureMixin, unittest.TestCase):
             deleted = json.loads((await api_world_life_plan_goal_delete(delete)).text)
             self.assertTrue(deleted["ok"])
             self.assertFalse(any(goal["id"] == "l2" for goal in deleted["life_plan"]["long_goals"]))
+
+        asyncio.run(run())
+
+    def test_life_plan_event_api_updates_and_regenerates_today(self):
+        async def run():
+            class JsonRequest(dict):
+                def __init__(self, app, match_info, payload=None):
+                    super().__init__()
+                    self.app = app
+                    self.match_info = match_info
+                    self.query = {}
+                    self._payload = payload or {}
+                    self["web_auth"] = {"role": "admin", "user_id": "admin", "token": "x"}
+
+                async def json(self):
+                    return self._payload
+
+            svc = self.make_service()
+            sid = "telegram:123"
+            state = svc._get_session_state(sid)
+            session_schema.set_character_value(state, "custom_character", "小雨")
+            today_date = svc._life_today_date(sid)
+            svc._save_life_plan_payload(sid, "小雨", {
+                "long_goals": [{"id": "l1", "text": "长期目标", "status": "active"}],
+                "mid_goals": [{"id": "m1", "parent_id": "l1", "text": "中期目标", "status": "active"}],
+                "today": {
+                    "date": today_date,
+                    "events": [{
+                        "id": "e1", "continuity_id": "le_0123456789abcdef", "time_hint": "afternoon",
+                        "text": "旧片段", "place_key": "home", "related_mid_id": "m1", "status": "planned",
+                    }],
+                    "texture": "",
+                },
+            })
+            svc._fetch_weather = AsyncMock(return_value={"desc": "晴", "temp": "22"})
+            app = web.Application()
+            app["service"] = svc
+
+            request = JsonRequest(app, {"session_id": sid, "event_id": "e1"}, {
+                "text": "编辑后的今日片段",
+                "time_hint": "evening",
+                "place_key": "hotel",
+                "related_mid_id": "m1",
+                "status": "planned",
+                "side_note": "刚准备好新的场景",
+            })
+            response = await api_world_life_plan_event_update(request)
+            data = json.loads(response.text)
+
+            self.assertTrue(data["ok"])
+            event = data["life_plan"]["today"]["events"][0]
+            self.assertEqual(event["text"], "编辑后的今日片段")
+            self.assertEqual(event["time_hint"], "evening")
+            self.assertEqual(event["place_key"], "hotel")
+            stored = svc._load_life_plan_row(sid, "小雨")["payload"]["today"]["events"][0]
+            self.assertEqual(stored["continuity_id"], "le_0123456789abcdef")
+            self.assertTrue(data["life_plan"]["place_options"])
+
+            svc.regenerate_life_plan_level = AsyncMock(return_value={"status": "updated"})
+            regenerate = JsonRequest(app, {"session_id": sid}, {
+                "regenerate_level": "today", "instruction": "换一个夜间场景",
+            })
+            regenerated = json.loads((await api_world_life_plan_generate(regenerate)).text)
+            self.assertTrue(regenerated["ok"])
+            svc.regenerate_life_plan_level.assert_awaited_once_with(
+                sid, "today", instruction="换一个夜间场景"
+            )
+
+        asyncio.run(run())
+
+    def test_life_plan_level_regeneration_preserves_parent_levels(self):
+        async def run():
+            svc = self.make_service()
+            sid = "telegram:123"
+            state = svc._get_session_state(sid)
+            session_schema.set_character_value(state, "custom_character", "小雨")
+            today_date = svc._life_today_date(sid)
+            svc._save_life_plan_payload(sid, "小雨", {
+                "long_goals": [{"id": "l1", "text": "保留长期目标", "status": "active"}],
+                "mid_goals": [
+                    {"id": "m0", "parent_id": "l1", "text": "已归档中期", "status": "achieved"},
+                    {"id": "m1", "parent_id": "l1", "text": "旧中期", "status": "active"},
+                ],
+                "today": {
+                    "date": today_date,
+                    "events": [{"id": "e1", "text": "旧今日片段", "related_mid_id": "m1", "status": "planned"}],
+                    "texture": "",
+                },
+            })
+            svc.has_llm_config = lambda purpose, session_id="": purpose in {"chat", "image"}
+            svc._call_life_plan_json = AsyncMock(side_effect=[
+                {
+                    "mid_goals": [{"id": "m2", "parent_id": "l1", "text": "新中期", "status": "active"}],
+                    "today_events": [{"id": "e2", "text": "中期联动的新片段", "related_mid_id": "m2", "status": "planned"}],
+                },
+                {
+                    "today_events": [{"id": "e3", "text": "单独重生成的新片段", "related_mid_id": "m2", "status": "planned"}],
+                },
+            ])
+            svc._render_life_plan_texture = AsyncMock(side_effect=lambda _sid, _key, plan, **kwargs: plan)
+
+            mid_result = await svc.regenerate_life_plan_level(sid, "mid", instruction="换一条中期线")
+            mid_plan = mid_result["life_plan"]["payload"]
+            self.assertEqual([goal["text"] for goal in mid_plan["long_goals"]], ["保留长期目标"])
+            self.assertEqual(
+                [(goal["id"], goal["status"]) for goal in mid_plan["mid_goals"]],
+                [("m0", "achieved"), ("m2", "active")],
+            )
+            self.assertEqual(mid_plan["today"]["events"][0]["text"], "中期联动的新片段")
+            mid_system = svc._call_life_plan_json.await_args_list[0].args[1]
+            self.assertIn("Mid-goal regeneration mode", mid_system)
+
+            before_today = {
+                "long_goals": mid_plan["long_goals"],
+                "mid_goals": mid_plan["mid_goals"],
+            }
+            today_result = await svc.regenerate_life_plan_level(sid, "today", instruction="只换今日片段")
+            today_plan = today_result["life_plan"]["payload"]
+            self.assertEqual(today_plan["long_goals"], before_today["long_goals"])
+            self.assertEqual(today_plan["mid_goals"], before_today["mid_goals"])
+            self.assertEqual(today_plan["today"]["events"][0]["text"], "单独重生成的新片段")
+            today_system = svc._call_life_plan_json.await_args_list[1].args[1]
+            self.assertIn("Today-event regeneration mode", today_system)
+            self.assertEqual(svc._render_life_plan_texture.await_count, 2)
 
         asyncio.run(run())
 

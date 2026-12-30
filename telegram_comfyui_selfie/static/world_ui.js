@@ -251,6 +251,9 @@ function renderLifePlan(plan) {
         <small>${escapeHtml(event.place_label || event.place_key || "-")} · ${escapeHtml(statusLabel(event.status))}${event.related_mid_text ? ` · 关联：${escapeHtml(event.related_mid_text)}` : ""}</small>
         ${event.side_note ? `<p>${escapeHtml(event.side_note)}</p>` : ""}
       </div>
+      <div class="life-event-actions">
+        <button class="mini-btn" data-life-action="edit-event" data-id="${escapeHtml(event.id || "")}">编辑</button>
+      </div>
     </article>
   `).join("");
   return `
@@ -259,7 +262,8 @@ function renderLifePlan(plan) {
       <span>${escapeHtml(today.date || "未定日期")}${plan.updated_ago ? ` · ${escapeHtml(plan.updated_ago)}` : ""}</span>
     </div>
     <div class="life-plan-tools">
-      <button class="mini-btn" data-life-action="regenerate">重生成目标</button>
+      <button class="mini-btn" data-life-action="regenerate">重生成长期及下级</button>
+      <button class="mini-btn" data-life-action="regenerate-mid">重生成中期及今日</button>
       <button class="mini-btn" data-life-action="add" data-kind="long">新增长期</button>
       <button class="mini-btn" data-life-action="add" data-kind="mid">新增中期</button>
     </div>
@@ -275,7 +279,10 @@ function renderLifePlan(plan) {
       </div>
     </div>
     <div>
-      <h5>今日片段</h5>
+      <div class="life-plan-section-head">
+        <h5>今日片段</h5>
+        <button class="mini-btn" data-life-action="regenerate-today">重生成今日</button>
+      </div>
       ${eventList ? `<div class="life-event-list">${eventList}</div>` : `<div class="empty-state small">暂无今日片段。</div>`}
     </div>
   `;
@@ -437,6 +444,82 @@ function promptLifeGoalPayload(kind, existing = null) {
   });
 }
 
+function promptLifeEventPayload(existing) {
+  return new Promise((resolve) => {
+    const plan = currentLifePlan();
+    const previous = document.getElementById("life-event-dialog");
+    if (previous) previous.remove();
+    const dialog = document.createElement("dialog");
+    dialog.id = "life-event-dialog";
+    const selected = (value, current) => String(value) === String(current) ? " selected" : "";
+    const timeOptions = Object.entries({
+      morning: "早晨",
+      noon: "中午",
+      afternoon: "下午",
+      evening: "傍晚",
+      night: "夜间",
+    }).map(([value, label]) => `<option value="${value}"${selected(value, existing.time_hint)}>${label}</option>`).join("");
+    const places = [...(plan.place_options || [])];
+    if (existing.place_key && !places.some(item => item.key === existing.place_key)) {
+      places.push({ key: existing.place_key, label: existing.place_label || existing.place_key });
+    }
+    const placeOptions = places.map(item => `<option value="${escapeHtml(item.key)}"${selected(item.key, existing.place_key)}>${escapeHtml(item.label || item.key)}</option>`).join("");
+    const statusOptions = Object.entries({
+      planned: "待发生",
+      done: "已发生",
+      derailed: "偏离",
+      skipped: "略过",
+    }).map(([value, label]) => `<option value="${value}"${selected(value, existing.status)}>${label}</option>`).join("");
+    const mids = plan.mid_goals || [];
+    const midOptions = [`<option value="">不关联中期目标</option>`].concat(mids.map(item =>
+      `<option value="${escapeHtml(item.id)}"${selected(item.id, existing.related_mid_id)}>${escapeHtml(item.text || item.id)}</option>`
+    )).join("");
+    dialog.innerHTML = `
+      <form method="dialog">
+        <h3 class="dialog-title">编辑今日片段</h3>
+        <div class="dialog-grid">
+          <label>片段内容<textarea name="text" rows="3" required>${escapeHtml(existing.text || "")}</textarea></label>
+          <label>时段<select name="time_hint">${timeOptions}</select></label>
+          <label>地点<select name="place_key">${placeOptions}</select></label>
+          <label>状态<select name="status">${statusOptions}</select></label>
+          <label>关联中期目标<select name="related_mid_id">${midOptions}</select></label>
+          <label>侧面状态<textarea name="side_note" rows="2">${escapeHtml(existing.side_note || "")}</textarea></label>
+        </div>
+        <div class="form-actions dialog-actions-flush">
+          <button class="btn" type="button" value="cancel">取消</button>
+          <button class="btn primary" type="submit" value="confirm">保存</button>
+        </div>
+      </form>
+    `;
+    document.body.appendChild(dialog);
+    let payload = null;
+    dialog.querySelector('[value="cancel"]').onclick = () => dialog.close("cancel");
+    dialog.querySelector("form").onsubmit = event => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const text = String(form.elements.text.value || "").trim();
+      if (!text) {
+        toast("片段内容不能为空", "error");
+        return;
+      }
+      payload = {
+        text,
+        time_hint: String(form.elements.time_hint.value || "afternoon"),
+        place_key: String(form.elements.place_key.value || "home"),
+        status: String(form.elements.status.value || "planned"),
+        related_mid_id: String(form.elements.related_mid_id.value || ""),
+        side_note: String(form.elements.side_note.value || "").trim(),
+      };
+      dialog.close("confirm");
+    };
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      resolve(dialog.returnValue === "confirm" ? payload : null);
+    }, { once: true });
+    dialog.showModal();
+  });
+}
+
 async function applyLifePlanResponse(data) {
   state.worldPreview = data.world;
   renderWorldRoute(data.world);
@@ -459,7 +542,31 @@ async function handleLifePlanAction(event) {
         body: { instruction, regenerate_goals: true },
       });
       await applyLifePlanResponse(data);
-      toast("生活主线已重生成");
+      toast("长期目标及下级内容已重生成");
+    } else if (action === "regenerate-mid" || action === "regenerate-today") {
+      const isMid = action === "regenerate-mid";
+      const instruction = window.prompt(isMid ? "中期与今日片段重生成指示（可留空）：" : "今日片段重生成指示（可留空）：", "");
+      if (instruction === null) return;
+      const data = await api(`/api/world/${encodeURIComponent(state.selectedWorldSession)}/life-plan`, {
+        method: "POST",
+        body: { instruction, regenerate_level: isMid ? "mid" : "today" },
+      });
+      await applyLifePlanResponse(data);
+      toast(isMid ? "中期目标及今日片段已重生成" : "今日片段已重生成");
+    } else if (action === "edit-event") {
+      const existing = (currentLifePlan().today?.events || []).find(item => String(item.id) === String(id));
+      if (!existing) {
+        toast("今日片段不存在", "error");
+        return;
+      }
+      const payload = await promptLifeEventPayload(existing);
+      if (!payload) return;
+      const data = await api(`/api/world/${encodeURIComponent(state.selectedWorldSession)}/life-plan/events/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: payload,
+      });
+      await applyLifePlanResponse(data);
+      toast("今日片段已更新");
     } else if (action === "add") {
       const payload = await promptLifeGoalPayload(kind);
       if (!payload) return;

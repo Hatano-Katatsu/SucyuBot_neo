@@ -1052,6 +1052,7 @@ class LifePlanMixin:
         reason: str = "",
         goal_instruction: str = "",
         rewrite_goals: bool = False,
+        regeneration_scope: str = "all",
         character_snapshot: dict[str, Any] | None = None,
         fail_fast: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -1088,10 +1089,16 @@ class LifePlanMixin:
                 purity=purity,
             )
             return plan, {**result, "status": "heuristic", "reason": "no_llm"}
+        regeneration_scope = str(regeneration_scope or "all").strip().lower()
+        if regeneration_scope not in {"all", "mid", "today"}:
+            raise ValueError("unknown life-plan regeneration scope")
         place_keys = ", ".join(sorted(PLACE_TYPES))
         review_days = self._life_plan_limit(session_id, "life_plan_long_review_days", 10)
         long_review_due = True if rewrite_goals else self._life_long_review_due(session_id, previous or {}, today_date)
-        allow_long_goal_update = bool(rewrite_goals or long_review_due or self._life_plan_needs_bootstrap(previous or {}))
+        allow_long_goal_update = bool(
+            regeneration_scope == "all"
+            and (rewrite_goals or long_review_due or self._life_plan_needs_bootstrap(previous or {}))
+        )
         previous_goals = {
             key: [g for g in (previous or {}).get(key) or [] if g.get("status") == "active"]
             for key in ("long_goals", "mid_goals")
@@ -1165,7 +1172,20 @@ class LifePlanMixin:
                 "Read previous events, diaries and shared-photo history, and do not repeat yesterday's scenario or a recent combination. "
                 "Each event is one matter and one frozen scene, with a useful place_key and time_hint."
             )
-        if rewrite_goals:
+        if regeneration_scope == "mid":
+            system += (
+                "\nMid-goal regeneration mode: regenerate the complete mid_goals array and fresh today_events. "
+                "Do not output long_goals or goal-edit ops. Preserve the existing long goals exactly as reference boundaries. "
+                "Every active mid goal must use a parent_id from the provided active long_goals. "
+                "Useful mid-goal ids may be preserved only when their meaning still matches; otherwise create clean m* ids."
+            )
+        elif regeneration_scope == "today":
+            system += (
+                "\nToday-event regeneration mode: regenerate only today_events with fresh concrete scenes. "
+                "Do not output long_goals, mid_goals or goal-edit ops; the existing goals are preserved boundaries. "
+                "Relate events to the provided active mid_goals when applicable."
+            )
+        elif rewrite_goals:
             system += (
                 "\nManual goal rewrite mode: the user is asking to revise the goal structure with LLM help. "
                 "Use the original long/mid goals as an editable draft, but regenerate the complete long_goals and complete mid_goals arrays in one response. "
@@ -1173,12 +1193,17 @@ class LifePlanMixin:
                 "Preserve useful ids only when the meaning still matches; otherwise create clean l*/m* ids. "
                 "Every active mid goal must point to one of the regenerated active long goals."
             )
+        scope_instruction = {
+            "all": "long/mid goals and today's events",
+            "mid": "mid goals and today's events, while preserving long goals",
+            "today": "today's events only, while preserving all goals",
+        }[regeneration_scope]
         instruction = _compact_text(goal_instruction, 1200)
         user = (
             f"Today: {today_date}\nReason: {reason}\n"
-            f"Goal rewrite mode: {'full long_goals + mid_goals replacement' if rewrite_goals else 'incremental update allowed'}\n"
-            f"User goal instruction for this regeneration/update:\n{instruction or 'none'}\n\n"
-            "Treat the user instruction as steering for long/mid goals, but still obey persona, memories, history, and dimension-diversity rules.\n\n"
+            f"Goal rewrite mode: {'full long_goals + mid_goals replacement' if rewrite_goals and regeneration_scope == 'all' else scope_instruction}\n"
+            f"User instruction for this regeneration/update:\n{instruction or 'none'}\n\n"
+            f"Treat the user instruction as steering for {scope_instruction}, but still obey persona, memories, history, and dimension-diversity rules.\n\n"
             "Previous plan JSON:\n"
             f"{json.dumps(prompt_previous, ensure_ascii=False)}\n\n"
             f"Evidence and character materials:\n{self._format_life_plan_materials(materials)}"
@@ -1193,7 +1218,11 @@ class LifePlanMixin:
         )
         if not isinstance(parsed, dict):
             raise ValueError("life-plan output must be JSON object")
-        if rewrite_goals and not (isinstance(parsed.get("long_goals"), list) and isinstance(parsed.get("mid_goals"), list)):
+        if regeneration_scope == "mid" and not isinstance(parsed.get("mid_goals"), list):
+            raise ValueError("mid-goal regeneration must return a complete mid_goals array")
+        if rewrite_goals and regeneration_scope == "all" and not (
+            isinstance(parsed.get("long_goals"), list) and isinstance(parsed.get("mid_goals"), list)
+        ):
             raise ValueError("manual goal rewrite must return full long_goals and mid_goals arrays")
         plan, result = self._life_plan_from_update(
             previous,
@@ -1477,6 +1506,96 @@ class LifePlanMixin:
             "life_plan": latest,
             "previous": before,
         }
+
+    async def regenerate_life_plan_level(
+        self,
+        session_id: str,
+        level: str,
+        *,
+        instruction: str = "",
+        character_key: str | None = None,
+    ) -> dict[str, Any]:
+        level = str(level or "").strip().lower()
+        if level not in {"mid", "today"}:
+            raise ValueError("level must be mid or today")
+        if not self._life_plan_enabled(session_id):
+            return {"status": "skipped", "reason": "disabled"}
+        local_dt = self._session_now(session_id)
+        today_date = self._life_today_date(session_id, local_dt)
+        key = self._life_plan_character_key(session_id) if character_key is None else (character_key or "")
+        row = self._load_life_plan_row(session_id, key)
+        if not row:
+            return {"status": "skipped", "reason": "missing"}
+        previous = self._normalize_life_plan_payload(
+            row.get("payload") or {}, today_date=today_date, session_id=session_id
+        )
+        snapshot = self._life_plan_character_snapshot(session_id, key)
+        if not snapshot.get("character_exists", True):
+            return {"status": "stale", "reason": "character_missing", "character": key}
+        generated, result = await self._generate_life_plan_update(
+            session_id,
+            key,
+            previous,
+            today_date=today_date,
+            reason=f"web-{level}-regenerate",
+            goal_instruction=instruction,
+            rewrite_goals=level == "mid",
+            regeneration_scope=level,
+            character_snapshot=snapshot,
+            fail_fast=True,
+        )
+        if not self._life_plan_snapshot_is_current(session_id, key, snapshot):
+            return {"status": "stale", "reason": "character_changed", "character": key}
+        merged = copy.deepcopy(previous)
+        if level == "mid":
+            archived = [item for item in previous.get("mid_goals") or [] if item.get("status") != "active"]
+            regenerated = [item for item in generated.get("mid_goals") or [] if item.get("status") == "active"]
+            merged["mid_goals"] = archived + regenerated
+        merged["today"] = copy.deepcopy(generated.get("today") or {"date": today_date, "events": [], "texture": ""})
+        merged = self._normalize_life_plan_payload(merged, today_date=today_date, session_id=session_id)
+        merged = await self._render_life_plan_texture(
+            session_id,
+            key,
+            merged,
+            today_date=today_date,
+            fail_fast=True,
+        )
+        saved = self._save_life_plan_payload(session_id, key, merged)
+        return {"status": result.get("status", "updated"), "result": result, "life_plan": saved, "level": level}
+
+    def upsert_life_plan_event(
+        self,
+        session_id: str,
+        event_id: str,
+        data: dict[str, Any],
+        *,
+        character_key: str | None = None,
+    ) -> dict[str, Any]:
+        key = self._life_plan_character_key(session_id) if character_key is None else (character_key or "")
+        today_date = self._life_today_date(session_id)
+        row = self._load_life_plan_row(session_id, key)
+        if not row:
+            raise KeyError("life plan not found")
+        plan = self._normalize_life_plan_payload(row.get("payload") or {}, today_date=today_date, session_id=session_id)
+        today = plan.setdefault("today", {"date": today_date, "events": [], "texture": ""})
+        today["date"] = today_date
+        events = today.setdefault("events", [])
+        event_id = str(event_id or "").strip()
+        index = next((idx for idx, item in enumerate(events) if str(item.get("id") or "") == event_id), -1)
+        if index < 0:
+            raise KeyError("event not found")
+        payload = dict(events[index])
+        payload.update(data)
+        payload["id"] = event_id
+        normalized = self._normalize_life_event(
+            payload,
+            today_date=today_date,
+            existing=[item for idx, item in enumerate(events) if idx != index],
+        )
+        if not normalized:
+            raise ValueError("event text is required")
+        events[index] = normalized
+        return self._save_life_plan_payload(session_id, key, plan)
 
     def upsert_life_plan_goal(
         self,
