@@ -3065,6 +3065,8 @@ class SchedulerRuntimeMixin:
             await asyncio.sleep(60)
 
     async def _check_ntr_stage(self, session_id: str, state: dict[str, Any]):
+        if self._nsfw_mode_enabled(session_id, state=state):
+            return
         last = session_schema.get_last_interaction(state)
         if not last:
             return
@@ -3179,9 +3181,12 @@ class SchedulerRuntimeMixin:
             last = session_schema.get_last_interaction(state)
             purity = self._get_purity(session_id)
             mode = mode_override or "normal"
-            if mode != "morning":
-                # NTR/纯洁度覆盖只作用于未显式指定 morning 的推送；用户显式要求 morning 时
-                # 保持 morning 语义（含 dream 每日整理），不被 purity=-1 / 超阈值 / 随机覆盖。
+            if self._nsfw_mode_enabled(session_id, state=state):
+                # NSFW 模式按角色卡比例逐次选剧情；显式 NTR 入口仍保持 NTR。
+                if mode != "ntr" and random.random() < self._ntr_story_ratio(purity):
+                    mode = "ntr"
+            elif mode != "morning":
+                # 普通模式保留旧的纯良度/冷落周期覆盖，显式 morning 不被覆盖。
                 if purity < 0:
                     mode = "ntr"
                 elif last and time.time() - last > self._compute_ntr_threshold(purity) * 86400:
@@ -3197,7 +3202,7 @@ class SchedulerRuntimeMixin:
                     raise PhotoContentSkipped("推送本窗口跳过：" + backoff, code="unanswered_backoff")
             self._record_push_diagnostic(session_id, attempt_id, mode, "attempt")
             # dream 是角色每日整理（前一天日记 + 角色背景/历史总结），与推送叙事模式解耦：
-            # morning 语义必然触发；purity=-1 等覆盖产生的 NTR 推送今日尚未整理时也补跑一次，
+            # morning 语义必然触发；剧情比例或普通模式覆盖产生的 NTR 推送今日尚未整理时也补跑一次，
             # 避免非激活角色（无 scheduler daily-wake 兜底）的整理链路整体丢失。
             if mode == "morning" or (mode == "ntr" and not self._dream_done_today(session_id, local_dt)):
                 await self._run_dream(session_id, local_dt, reason="morning", force=True)

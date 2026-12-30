@@ -449,6 +449,7 @@ class CharacterCheckpointMixin:
         blank_card: dict[str, Any] = {key: "" for key in character_card.CARD_KEYS}
         blank_card["allow_change_appearance"] = None
         blank_card["purity"] = None
+        blank_card["nsfw_mode"] = False
         card_for_apply = {**blank_card, **copy.deepcopy(card)}
         card_for_apply["id"] = character_key or "__default__"
         if character_key:

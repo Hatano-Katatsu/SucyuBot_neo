@@ -667,6 +667,8 @@ class LifePlanMixin:
         session_id: str = "",
         replace_goals: bool = False,
         allow_long_goal_update: bool = True,
+        nsfw_mode: bool = False,
+        purity: int = 1,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         plan = self._normalize_life_plan_payload(previous, today_date=today_date, session_id=session_id)
         long_review_touched = bool(replace_goals)
@@ -703,7 +705,13 @@ class LifePlanMixin:
             op_result["mode"] = "replace_goals"
         events = self._life_plan_events_from_update(parsed, today_date=today_date, mids=plan.get("mid_goals") or [], session_id=session_id)
         if not events:
-            events = self._heuristic_life_events(plan, today_date=today_date)
+            events = self._heuristic_life_events(
+                plan,
+                today_date=today_date,
+                session_id=session_id,
+                nsfw_mode=nsfw_mode,
+                purity=purity,
+            )
         self._carry_life_event_identity(plan, events, today_date)
         plan["today"] = {
             "date": today_date,
@@ -797,7 +805,36 @@ class LifePlanMixin:
             "last_long_review_date": today_date,
             "npcs": [],
         }
-        plan["today"]["events"] = self._heuristic_life_events(plan, today_date=today_date)
+        nsfw_mode = self._card_nsfw_mode(card)
+        purity = self._card_purity(card)
+        if nsfw_mode:
+            ntr_ratio = self._ntr_story_ratio(purity)
+            direction = "NTR" if random.Random(f"{session_id}:{today_date}:direction").random() < ntr_ratio else "纯爱"
+            plan["long_goals"] = [{
+                "id": "l1",
+                "dimension": "关系",
+                "text": f"持续探索不重样的{direction}成人剧情与关系张力",
+                "motivation": "让亲密分享保持新鲜和具体的剧情推进",
+                "status": "active",
+                "created_date": today_date,
+                "updated_date": today_date,
+            }]
+            plan["mid_goals"] = [{
+                "id": "m1",
+                "parent_id": "l1",
+                "text": f"今天换一个场景和主动权安排推进{direction}亲密桥段",
+                "progress_note": "每天更换画面组合与情节阶段",
+                "status": "active",
+                "created_date": today_date,
+                "updated_date": today_date,
+            }]
+        plan["today"]["events"] = self._heuristic_life_events(
+            plan,
+            today_date=today_date,
+            session_id=session_id,
+            nsfw_mode=nsfw_mode,
+            purity=purity,
+        )
         return self._normalize_life_plan_payload(plan, today_date=today_date, session_id=session_id)
 
     def _life_goal_dimension_fallback(self, used: set[str]) -> str:
@@ -837,7 +874,46 @@ class LifePlanMixin:
                 used.add(dimension)
             goal["dimension"] = dimension
 
-    def _heuristic_life_events(self, plan: dict[str, Any], *, today_date: str) -> list[dict[str, Any]]:
+    def _heuristic_life_events(
+        self,
+        plan: dict[str, Any],
+        *,
+        today_date: str,
+        session_id: str = "",
+        nsfw_mode: bool = False,
+        purity: int = 1,
+    ) -> list[dict[str, Any]]:
+        if nsfw_mode:
+            rng = random.Random(f"{session_id}:{today_date}:nsfw-events")
+            ntr = rng.random() < self._ntr_story_ratio(purity)
+            scenarios = [
+                ("morning", "在卧室醒来后用裸露自拍承接昨夜余韵", "home"),
+                ("afternoon", "在浴室对镜展示刚褪下衣物的身体", "home"),
+                ("evening", "在卧室用新的姿势邀请用户继续亲密", "home"),
+                ("night", "在酒店灯光下记录与用户交合的瞬间", "hotel"),
+            ] if not ntr else [
+                ("morning", "在卧室展示第三者昨夜留下的亲密痕迹", "home"),
+                ("afternoon", "在酒吧私密角落与第三者贴身调情", "bar"),
+                ("evening", "在酒店房间记录第三者进入自己的瞬间", "hotel"),
+                ("night", "在卧室拍摄第三者占据主导的亲热画面", "home"),
+            ]
+            rng.shuffle(scenarios)
+            events = []
+            for idx, (time_hint, text, place_key) in enumerate(scenarios[:2], 1):
+                events.append({
+                    "id": f"e{idx}",
+                    "time_hint": time_hint,
+                    "text": text,
+                    "place_key": place_key,
+                    "related_mid_id": "m1",
+                    "status": "planned",
+                })
+            normalized = []
+            for item in events:
+                event = self._normalize_life_event(item, today_date=today_date, existing=normalized)
+                if event:
+                    normalized.append(event)
+            return normalized
         mids = [item for item in plan.get("mid_goals") or [] if item.get("status") == "active"]
         related = mids[0].get("id") if mids else None
         events = [
@@ -983,6 +1059,9 @@ class LifePlanMixin:
             diary=diary,
             character_snapshot=character_snapshot,
         )
+        card = materials.get("character_card") if isinstance(materials.get("character_card"), dict) else {}
+        nsfw_mode = self._card_nsfw_mode(card)
+        purity = self._card_purity(card)
         if not self.has_llm_config("chat", session_id) and not self.has_llm_config("image", session_id):
             fallback = self._heuristic_life_plan(session_id, today_date=today_date, materials=materials)
             if rewrite_goals or not previous:
@@ -997,7 +1076,14 @@ class LifePlanMixin:
             if not self._life_active_count(plan["mid_goals"]):
                 ops.append({**fallback["mid_goals"][0], "id": self._life_next_id(plan["mid_goals"], "m"),
                             "parent_id": active_parent, "op": "add_mid"})
-            plan, result = self._life_plan_from_update(plan, {"ops": ops}, today_date=today_date, session_id=session_id)
+            plan, result = self._life_plan_from_update(
+                plan,
+                {"ops": ops},
+                today_date=today_date,
+                session_id=session_id,
+                nsfw_mode=nsfw_mode,
+                purity=purity,
+            )
             return plan, {**result, "status": "heuristic", "reason": "no_llm"}
         place_keys = ", ".join(sorted(PLACE_TYPES))
         review_days = self._life_plan_limit(session_id, "life_plan_long_review_days", 10)
@@ -1062,6 +1148,19 @@ class LifePlanMixin:
             "If there are no active long or mid goals, add at least one concrete independent pursuit compatible with the character.\n"
             f"Allowed place_key values: {place_keys}."
         )
+        if nsfw_mode:
+            ntr_ratio = self._ntr_story_ratio(purity)
+            system += (
+                "\nNSFW MODE: turn the life plan into an explicit adult roleplay plan. "
+                "Long/mid goals should sustain desire, relationship tension and concrete erotic story arcs; "
+                "every today_event must be one specific visible adult scene suitable for an explicit photo and matching caption, not an ordinary chore. "
+                f"Story ratio: NTR={ntr_ratio:.1%}, pure love with the user={1 - ntr_ratio:.1%}. "
+                "Use NTR scenes with a third party according to that ratio; other scenes center consensual intimacy with the user. "
+                "At purity -1 every event is NTR; at purity 10 every event is pure love. "
+                "Create fresh combinations every day by varying place, time, clothing state, initiation, power dynamic, pose, camera and story phase. "
+                "Read previous events, diaries and shared-photo history, and do not repeat yesterday's scenario or a recent combination. "
+                "Each event is one matter and one frozen scene, with a useful place_key and time_hint."
+            )
         if rewrite_goals:
             system += (
                 "\nManual goal rewrite mode: the user is asking to revise the goal structure with LLM help. "
@@ -1099,6 +1198,8 @@ class LifePlanMixin:
             session_id=session_id,
             replace_goals=bool(rewrite_goals),
             allow_long_goal_update=allow_long_goal_update,
+            nsfw_mode=nsfw_mode,
+            purity=purity,
         )
         if self._life_plan_needs_bootstrap(plan):
             # 只补一次缺失活动目标，不能将无主线的结果当作更新成功。
@@ -1110,7 +1211,13 @@ class LifePlanMixin:
             if not isinstance(repair, dict):
                 raise ValueError("life-plan bootstrap must return JSON object")
             plan, result = self._life_plan_from_update(
-                plan, repair, today_date=today_date, session_id=session_id, allow_long_goal_update=True,
+                plan,
+                repair,
+                today_date=today_date,
+                session_id=session_id,
+                allow_long_goal_update=True,
+                nsfw_mode=nsfw_mode,
+                purity=purity,
             )
             if self._life_plan_needs_bootstrap(plan):
                 raise ValueError("life-plan bootstrap did not produce active goals")
@@ -1591,8 +1698,10 @@ class LifePlanMixin:
             texture = ""
         if not candidates and (not texture or self._life_text_has_purpose_words(texture)):
             return ""
+        nsfw_mode = self._nsfw_mode_enabled(session_id)
         lines = [
-            "今日生活片段候选（来自角色生活线；参考，不是硬日程或安排播报）:",
+            "今日成人剧情候选（来自角色生活线；选择一个具体 explicit 场景，保留 source_ref）:"
+            if nsfw_mode else "今日生活片段候选（来自角色生活线；参考，不是硬日程或安排播报）:",
         ]
         if texture and not self._life_text_has_purpose_words(texture):
             lines.append(f"- 今日底色: {texture}")
@@ -1614,10 +1723,16 @@ class LifePlanMixin:
                 parts.append(f"侧面状态: {side}")
             if parts:
                 lines.append(f"- 候选{idx}: " + "；".join(parts))
-        lines.append(
-            "处理规则: 这些片段只是计划，不是已发生事实。推送选一个具体可见对象，保留 source_ref；没有真正新结果就不重讲。"
-            "或按当前动线/天气自然发散；不要逐条播报，不要写成进度汇报。"
-        )
+        if nsfw_mode:
+            lines.append(
+                "处理规则: 这些片段是本次可选的成人剧情安排，不是已发生事实。选择一个与当前时段和地点自洽的候选，"
+                "推进成 explicit 图片和露骨配文；不要改写成普通日常分享，不要逐条播报。"
+            )
+        else:
+            lines.append(
+                "处理规则: 这些片段只是计划，不是已发生事实。推送选一个具体可见对象，保留 source_ref；没有真正新结果就不重讲。"
+                "或按当前动线/天气自然发散；不要逐条播报，不要写成进度汇报。"
+            )
         return "\n".join(lines)
 
     def _close_life_events_for_topic(self, session_id: str, needle: str) -> int:

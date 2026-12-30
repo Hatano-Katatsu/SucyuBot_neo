@@ -8362,7 +8362,7 @@ class ServiceTestCase(ServiceFixtureMixin, unittest.TestCase):
             "session",
         })
         self.assertEqual(set(ss.CHARACTER_CONFIG_EXTRA_KEYS),
-                         {"character", "purity", "purity_user_set", "persona_user_set"})
+                         {"character", "purity", "purity_user_set", "persona_user_set", "nsfw_mode"})
         # clothing 三字段已收进 clothing 盒；reset 保留的短期态单元现为
         # clothing + life_profile + life_plan + 推送话题日志/网络话题池/用户话题边界。
         self.assertEqual(set(ss.RESET_PRESERVED_TRANSIENT_KEYS),

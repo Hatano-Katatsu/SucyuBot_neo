@@ -487,6 +487,7 @@ DEFAULT_CONFIG = {
     "negative_prompt": "bad anatomy, bad hands, extra fingers, extra limbs, deformed, missing limbs, worst quality, low quality, photorealistic, 3d, censor bar, mosaic",
     "dynamic_appearance": "",
     "default_purity": "",
+    "default_nsfw_mode": False,
     "outfit_keywords": "dress\nshirt\nskirt\npants\njeans\nshorts\nuniform\nsuit\nblazer\njacket\ncoat\nhoodie\nsweater\nbra\npanties\nunderwear\ng-string\nthong\nstockings\nthighhighs\nsocks\nheels\nshoes\ncheongsam\nkimono\nbikini\nlingerie\nswimsuit\nrobe\ngown\nbodysuit\npajama\nnightgown\nsleepwear\noutfit\nattire\ncostume\ngarment\nwear\nclothes\nclothing",
     "accessory_keywords": "glasses\nnecklace\nearring\nbracelet\nring\nhair clip\nhairpin\nhair ribbon\nscarf\ncollar\nchoker\nhat\ncap\ncrown\ntiara\nwatch\nbelt\nbag\nribbon\nbow\nglove\nmask\nveil",
     "role_name": "魅魔",

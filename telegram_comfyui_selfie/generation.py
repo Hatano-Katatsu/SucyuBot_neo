@@ -546,7 +546,7 @@ PUBLIC_PRIVATE_OUTFIT_TERMS = (
     "babydoll", "chemise", "slip dress",
 )
 PUBLIC_SWIMWEAR_TERMS = ("bikini", "swimsuit", "school swimsuit")
-# 公开场景 + 纯良度护栏用的最精简防走光反词：只在公开场合且 purity>2 时追加，
+# 普通模式的公开场景纯良度护栏：只在公开场合且 purity>2 时追加，
 # 其余任何场景都不维护性/裸露类反词（避免走光不再依赖反词）。
 # 三个词各表一种裸露程度，无同义重复（naked 并入 nude、no panties/no underwear/crotchless 并入 bottomless）。
 PUBLIC_EXPOSURE_MINIMAL_NEGATIVES = ("nude", "topless", "bottomless")
@@ -1520,6 +1520,7 @@ def build_prompt(
     scene_desc = _strip_non_visual_role_names(service, state, session_id, scene_desc)
 
     purity = service._get_purity(session_id) if session_id else 1
+    nsfw_mode = service._nsfw_mode_enabled(session_id, state=state) if session_id else False
     safety = service._get_effective_safety(session_id) if session_id else {"tag": None, "level": 1}
     current_style = service._get_current_style(session_id)
     if service._is_character_set(session_id):
@@ -1824,7 +1825,8 @@ def build_prompt(
     )
     current_outfit_tags = _removable_appearance_tags(service, worn_src)
     public_ctx = (
-        purity > 2
+        not nsfw_mode
+        and purity > 2
         and
         _public_render_context(service, state, session_id, scene_desc)
         and not _allows_public_private_outfit(scene_desc, is_intimate=is_sex_scene, clothing_off=clothing_off)
@@ -1832,7 +1834,7 @@ def build_prompt(
     guarded_outfit_tags = list(current_outfit_tags)
     if public_ctx:
         guarded_outfit_tags.extend(wardrobe_state_exposure_tags)
-    if purity > 2:
+    if not nsfw_mode and purity > 2:
         effective_appearance, one_shot_effective, neg, _public_outfit_removed = _guard_public_outfit(
             service,
             state,

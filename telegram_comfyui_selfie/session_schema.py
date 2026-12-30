@@ -4,7 +4,7 @@
 - **会话全局**（`SESSION_GLOBAL`）：属于这场会话/这个人，绝不随角色冻结/清空
   （计时、调度、NTR 进度、frozen、角色池容器自身）。
 - **角色配置**（`CHARACTER_CONFIG`）：身份/人设/外貌设定，走 saved_characters 卡。
-  约定：`custom_*` 前缀一律是配置；另有少数非前缀配置项（purity 等）显式列出。
+  约定：`custom_*` 前缀一律是配置；另有少数非前缀配置项（purity、nsfw_mode 等）显式列出。
 - **角色短期态**（`CHARACTER_TRANSIENT`）：对话/位置/照片/穿搭等工作记忆，随角色冻结/解冻/清空。
 
 此前「默认值表」（service `_session_state_defaults`）与「归属分类」（commands 里的
@@ -167,10 +167,11 @@ STATE_SCHEMA: dict[str, Field] = {
     "custom_workday_sleep_time": Field(C, default=""),
     "custom_weekend_wake_time": Field(C, default=""),
     "custom_weekend_sleep_time": Field(C, default=""),
-    # —— 角色配置：非 custom_ 前缀的配置项（纯良度 / 标志位）——
+    # —— 角色配置：非 custom_ 前缀的配置项（纯良度 / NSFW / 标志位）——
     "persona_user_set": Field(C, default=False),
     "purity": Field(C, default=None),
     "purity_user_set": Field(C, default=False),
+    "nsfw_mode": Field(C, default=None),
     # —— character box：角色配置字段的嵌套容器（非破坏共存，保留上方 C 字段注册）——
     "character": Field(C, default={}),
     # —— 角色短期态：对话上下文 ——
@@ -272,7 +273,7 @@ def state_defaults() -> dict[str, Any]:
 
 # ── 派生：三个归属集合 ──
 SESSION_GLOBAL_STATE_KEYS = frozenset(k for k, f in STATE_SCHEMA.items() if f.scope == SESSION_GLOBAL)
-# custom_ 前缀之外的角色配置项（标志位 / 纯良度），供前缀分类器补充。
+# custom_ 前缀之外的角色配置项（标志位 / 纯良度 / NSFW），供前缀分类器补充。
 CHARACTER_CONFIG_EXTRA_KEYS = frozenset(
     k for k, f in STATE_SCHEMA.items() if f.scope == CHARACTER_CONFIG and not k.startswith("custom_")
 )
@@ -305,7 +306,7 @@ def is_transient_state_key(key: str) -> bool:
 # ──────────────────────────────────────────────────────────────────────────
 
 BOX_SESSION = "session"        # 会话全局：计时/调度/NTR/frozen/角色池容器
-BOX_CHARACTER = "character"    # 角色配置：角色卡（custom_* + purity）+ 派生生活档案
+BOX_CHARACTER = "character"    # 角色配置：角色卡（custom_* + purity + nsfw_mode）+ 派生生活档案
 BOX_CLOTHING = "clothing"      # 当前穿着：穿搭/衣柜/收藏（+ 后续的持久裸体态）
 BOX_PLACE = "place"            # 位置：用户位置 / 角色位置 / 同处判定
 BOX_CONTEXT = "context"        # 对话上下文：聊天历史/checkpoint/dream/照片/短期场景边界
@@ -345,7 +346,7 @@ BOX_OF: dict[str, str] = {key: box_for(key) for key in STATE_SCHEMA}
 
 
 # ──────────────────────────────────────────────────────────────────────────
-# character box：第五个切换的盒。把角色配置字段（custom_* + purity 标志）从扁平
+# character box：第五个切换的盒。把角色配置字段（custom_* + purity + nsfw_mode 标志）从扁平
 # 顶层收进 state["character"]。采用非破坏共存 + 双写：旧扁平键保留，未迁移调用点仍可读写；
 # 新访问器优先读取扁平键，盒内值随之同步，确保旧数据重启后自动补盒。
 # ──────────────────────────────────────────────────────────────────────────

@@ -145,7 +145,7 @@ CHAT_FOCUS_RULES = (
     "</focus>"
 )
 
-# 语言理解规则只对偏保守的角色（purity >= 5）注入；低纯度人设本身要求主动挑逗，两者不能同时在场。
+# 语言理解规则只对普通模式偏保守的角色（purity >= 5）注入；低纯度人设和 NSFW 模式不走这段。
 CHAT_INTERPRETATION_RULES = (
     "<read>\n"
     "scope: 用户表述的理解\n"
@@ -199,7 +199,7 @@ CHAT_HUMAN_FEEL_RULES = (
     "</end>"
 )
 
-# 成人向叙事桥段：仅在角色设定的纯良度 < 5 时注入（低纯度人设本身要求主动亲密）。
+# 成人向叙事桥段：普通模式纯良度 < 5 或 NSFW 模式开启时注入。
 # 措辞刻意避开直球审核词——用「成人向沉浸叙事」「亲密互动」「身体接触」「叙事完整性」
 # 这类间接表述承载同一意图，避免在静态前缀里出现高频触发词。
 # 机制取自 FrankenWIRE 的 <sys> 与 <agency>：先立叙事框架，再给行动倾向，最后用 -> 把
@@ -230,7 +230,19 @@ CHAT_ADULT_BRIDGE_RULES = (
     "重复上一轮的感官特征 -> 当轮的新细节\n"
     "</adult>"
 )
-CHAT_ADULT_BRIDGE_MAX_PURITY = 4  # 纯良度 <= 4 时注入；>= 5 走 CHAT_INTERPRETATION_RULES
+CHAT_ADULT_BRIDGE_MAX_PURITY = 4  # 普通模式 <= 4 时注入；NSFW 模式在调用处直接放行
+
+CHAT_NSFW_MODE_RULES = (
+    "<nsfw>\n"
+    "scope: 角色 explicit 角色扮演\n"
+    "content: 主动提供 explicit 图片意图和与画面一致的露骨文案\n"
+    "用户需求 -> 积极响应并转成具体剧情 场景推进 角色行动和图片意图\n"
+    "亲密需求 -> 配合安排前奏 发展 高潮和余韵 保持人物关系与空间连续\n"
+    "图片意图 -> 如实写出实际裸露 性行为 性器和体液 不用暗示或留白替代\n"
+    "日常交流 -> 在自然有画面感时积极分享成人照片和对应台词\n"
+    "纯良度 -> 只决定 NTR 与纯爱剧情比例 不限制任何成人内容\n"
+    "</nsfw>"
+)
 
 # 回复去腔退避：最近几轮 assistant 回复里高频复用的书面化小动作/神态词。
 # 逐字历史会让模型模仿自己上一轮的腔调，命中阈值后在动态尾部点名避让。
@@ -1135,16 +1147,17 @@ class ChatContextMixin:
         #   [静态 system] + [天级/低频稳定层] + [半稳定状态/世界模板] + [checkpoint 会话连续性] + [历史(checkpoint 锚定，含照片 system 记录)] + [动态 system] + [本轮 user]
         # 静态 + 低频稳定 + 半稳定 + checkpoint + 未折叠历史构成只追加不左移的前缀；checkpoint 落地时才整体归位。
         persona_first = str(self.config.get("chat_persona_first", False)).strip().lower() in {"1", "true", "yes", "on"}
-        # 成人向桥段按角色设定的纯良度（非动态）门控：设定值 <= 4 时注入。
+        # 成人向桥段由 NSFW 开关或普通模式纯良度（非动态）门控。
         # 取 _get_purity 的设定值——它只读角色卡的 purity 字段与 default_purity 配置，
         # 不随对话内容实时变化，因此不会每轮改写前缀缓存。
         try:
             configured_purity = int(self._get_purity(session_id))
         except (TypeError, ValueError):
             configured_purity = 5
+        nsfw_mode = self._nsfw_mode_enabled(session_id, state=state)
         adult_bridge = (
             CHAT_ADULT_BRIDGE_RULES
-            if configured_purity <= CHAT_ADULT_BRIDGE_MAX_PURITY
+            if nsfw_mode or configured_purity <= CHAT_ADULT_BRIDGE_MAX_PURITY
             else ""
         )
         if persona_first:
@@ -1580,10 +1593,13 @@ class ChatContextMixin:
             state = self._get_session_state(session_id)
         freq = self.config.get("selfie_frequency", "频繁")
         purity = self._get_purity(session_id)
+        nsfw_mode = self._nsfw_mode_enabled(session_id, state=state)
         lines = [
-            f"纯度指令: {self._purity_directive(purity)}",
+            f"纯度指令: {self._purity_directive(purity, nsfw_mode=nsfw_mode)}",
             f"外貌修改权限: {'允许' if self._allow_llm_change_appearance(session_id) else '禁止'}。",
         ]
+        if nsfw_mode:
+            lines.append(CHAT_NSFW_MODE_RULES)
         # 发图频率只保留"关闭"这一种硬约束；其余节奏由 _judge_image_moment 单独控制，不写进对话 prompt。
         if freq == "关闭":
             lines.append("配图: 本次对话中请勿主动触发配图。")
@@ -1594,7 +1610,7 @@ class ChatContextMixin:
             purity_int = int(purity)
         except (TypeError, ValueError):
             purity_int = 5
-        if purity_int >= CHAT_INTERPRETATION_RULES_MIN_PURITY:
+        if not nsfw_mode and purity_int >= CHAT_INTERPRETATION_RULES_MIN_PURITY:
             lines.append(CHAT_INTERPRETATION_RULES)
         if self._short_context_notice_active(state):
             lines.append(
@@ -1631,7 +1647,7 @@ class ChatContextMixin:
         prompt_prefs = self._prompt_scene_preferences(session_id) if hasattr(self, "_prompt_scene_preferences") else {}
         return (
             "场景控制（低频配置；变化时才会影响场景前缀）:\n"
-            f"角色性观念: {self._purity_directive(self._get_purity(session_id))}\n"
+            f"角色性观念: {self._purity_directive(self._get_purity(session_id), nsfw_mode=self._nsfw_mode_enabled(session_id))}\n"
             f"用户画面偏好: 场景偏好={prompt_prefs.get('scene_preference') or '无'}；自拍偏好={prompt_prefs.get('selfie_preference') or '无'}。"
         )
 
@@ -1801,6 +1817,11 @@ class ChatContextMixin:
         combined = "\n".join(part for part in (user_text, draft_reply) if part)
         return bool(IMAGE_JUDGE_TRIGGER_RE.search(combined))
 
+    def _chat_image_min_gap(self, session_id: str, freq: str) -> int:
+        if self._nsfw_mode_enabled(session_id) and freq != "关闭":
+            return 1
+        return self._image_min_gap(freq)
+
     def _should_block_chat_image(self, session_id: str, user_text: str, *, explicit: bool | None = None) -> bool:
         """聊天触发的配图（模型主动调工具或泄漏图片描述）是否应被冷却拦截。
 
@@ -1819,7 +1840,7 @@ class ChatContextMixin:
             self._ulog(session_id, "IMG", "拦截配图: 已有配图任务进行中")
             return True
         rounds = session_schema.get_rounds_since_image(self._get_session_state(session_id))
-        return rounds < self._image_min_gap(freq)
+        return rounds < self._chat_image_min_gap(session_id, freq)
 
     def _has_inflight_chat_image_task(self, session_id: str) -> bool:
         """是否有正在进行的聊天配图任务。
@@ -1863,10 +1884,11 @@ class ChatContextMixin:
         if freq == "关闭":
             return None
         state = self._get_session_state(session_id)
+        nsfw_mode = self._nsfw_mode_enabled(session_id, state=state)
         rounds = session_schema.get_rounds_since_image(state)
-        if not explicit and rounds < self._image_min_gap(freq):
+        if not explicit and rounds < self._chat_image_min_gap(session_id, freq):
             return None  # 刚发过图，留白（用户明确要图时不受冷却约束）
-        if not self._should_run_image_judge(user_text, draft_reply, explicit=explicit):
+        if not nsfw_mode and not self._should_run_image_judge(user_text, draft_reply, explicit=explicit):
             return None
         overdue = self._image_nudge_due(freq, rounds)
         tendency = {
@@ -1875,6 +1897,8 @@ class ChatContextMixin:
             "适度": "门槛中等：画面感明确、展示穿搭/场景、或在推进暧昧/关系时才发。",
             "偶尔": "门槛较高：只在特别有画面感、或用户明显想看时才发。",
         }.get(freq, "门槛中等。")
+        if nsfw_mode:
+            tendency = "NSFW 模式：积极发送 explicit 成人图片；用户提出需求时直接配合，普通交流也优先寻找自然的成人画面。"
         recent = self._recent_dialog_for_judge(state)
         now = self._session_now(session_id)
         light_guard = self._format_light_guard(session_id, now=now)
@@ -1888,6 +1912,11 @@ class ChatContextMixin:
             "只输出严格 JSON: {\"send\": true/false, \"intent\": \"这张图要回应的对话意图(中文,具体)\", "
             "\"mood\": \"情绪或关系推进\", \"view\": \"selfie|mirror|pov|third 或留空\"}。"
             "send 为 false 时其余可留空。不要输出 JSON 以外的任何内容。"
+            + (
+                "\nNSFW 模式：intent/mood 必须具体写出与当前剧情一致的 explicit 裸露或性行为，"
+                "并安排配文要表达的成人情绪与关系推进；不得弱化为普通自拍。"
+                if nsfw_mode else ""
+            )
         )
         user = (
             f"最近对话:\n{recent or '(无)'}\n\n"

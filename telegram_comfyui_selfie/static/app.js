@@ -153,6 +153,7 @@ const configSections = [
     ["world_holiday_dates", "节假日日期 YYYY-MM-DD", "textarea"],
     ["world_workday_dates", "调休工作日 YYYY-MM-DD", "textarea"],
     ["default_purity", "默认纯良度", "text"],
+    ["default_nsfw_mode", "默认 NSFW 模式", "bool"],
     ["allow_llm_change_appearance", "允许模型改外型", "bool"],
     ["long_memory_enabled", "启用长期记忆注入", "bool"],
     ["long_memory_extract_enabled", "自动提取长期记忆", "bool"],
@@ -188,7 +189,7 @@ const characterFieldSections = [
     ["appearance", "身体特征", "textarea", "wide"],
     ["allow_change_appearance", "自动换装", "tristate", "half"],
   ]],
-  ["生活与边界", [
+  ["生活与剧情", [
     ["relationship", "空间关系", "textarea", "wide"],
     ["age_stage", "年龄段", "select:,minor,adult", "third"],
     ["occupation", "职业", "text", "third"],
@@ -197,7 +198,8 @@ const characterFieldSections = [
     ["workday_sleep_time", "工作日睡觉", "time", "quarter"],
     ["weekend_wake_time", "周末起床", "time", "quarter"],
     ["weekend_sleep_time", "周末睡觉", "time", "quarter"],
-    ["purity", "纯良度", "number", "third"],
+    ["nsfw_mode", "NSFW 模式", "bool", "third"],
+    ["purity", "纯良度 / 剧情倾向", "number", "third"],
   ]],
 ];
 
@@ -247,7 +249,7 @@ const commandHelp = {
   "外型": ["查看或修改穿搭、物种特征、发型瞳色。", "black dress, glasses"],
   "人格": ["直接改角色性格、语气和习惯。", "温柔、黏人、说话简短一点"],
   "关系": ["设置你和角色的关系/空间设定，作为高级覆盖项，不替代自动动线。", "同城暧昧对象，周末经常一起出门"],
-  "纯良度": ["查看或设置角色边界；数字越高越保守。", "0~10 / auto"],
+  "纯良度": ["普通模式控制角色边界；NSFW 模式控制 NTR/纯爱比例，-1 为纯 NTR，10 为纯爱。", "-1~10 / auto"],
   "新场景": ["开启新的短期场景，避免上一轮话题继续串进来。", ""],
   "回滚": ["回退最近 N 轮对话；输入非数字时按扮演提示撤回并重生成上一轮回复。", "2 / 语气更冷一点"],
   "重答": ["删掉上一条角色回复，用同一句话重新生成；可附加本次扮演提示。", "更主动一点"],
@@ -748,12 +750,27 @@ function inputFor([key, label, type, layout], values) {
     if (type === "number") {
       input.inputMode = "decimal";
       input.step = key === "animaflow_cfg" ? "any" : "1";
+      if (key === "purity") {
+        input.min = "-1";
+        input.max = "10";
+      }
     }
     input.value = type === "secret" ? "" : (value ?? "");
     if (type === "secret" && state.secretPresent[key]) input.placeholder = "已保存；留空不修改";
   }
   input.id = fieldId;
   input.name = key;
+  if (key === "nsfw_mode") {
+    const hint = document.createElement("p");
+    hint.className = "field-hint";
+    hint.textContent = "主动提供 explicit 图片与文案，并让动线生成成人剧情。";
+    extraNodes.push(hint);
+  } else if (key === "purity") {
+    const hint = document.createElement("p");
+    hint.className = "field-hint";
+    hint.textContent = "NSFW 下只控制剧情比例：-1 为纯 NTR，10 为纯爱，中间值线性分配。";
+    extraNodes.push(hint);
+  }
   wrap.appendChild(input);
   extraNodes.forEach(node => wrap.appendChild(node));
   return wrap;

@@ -747,6 +747,7 @@ class ServiceStateMixin:
             "outfit": str(cfg.get("dynamic_appearance", "") or "").strip(),
             "allow_change_appearance": bool(cfg.get("allow_llm_change_appearance", True)),
             "purity": None,
+            "nsfw_mode": character_card.parse_nsfw_mode(cfg.get("default_nsfw_mode", False)),
             "world_id": "",
             "world_snapshot": {},
             "import_source": {},
@@ -775,6 +776,8 @@ class ServiceStateMixin:
         if "purity" in payload:
             p = payload.get("purity")
             self.config["default_purity"] = "" if p in (None, "") else str(p)
+        if "nsfw_mode" in payload:
+            self.config["default_nsfw_mode"] = character_card.parse_nsfw_mode(payload.get("nsfw_mode"))
         self.save_config()
 
     def _get_session_cfg(self, session_id: str, key: str, default=None):

@@ -57,9 +57,11 @@ CARD_OBJECT_FIELDS = {"world_snapshot": ("custom_world_snapshot", dict), "import
 # 自动换装开关的 state 键；三态（None=跟随全局 / True / False），单独处理。
 ALLOW_KEY = "custom_allow_llm_change_appearance"
 
-# 卡片字段全集（含 outfit 及两个特殊字段）：默认角色卡用它做一致性校验。
+# 卡片字段全集（含 outfit、外观开关与剧情设置）：默认角色卡用它做一致性校验。
 CARD_KEYS: tuple[str, ...] = tuple(
-    [card_key for card_key, _ in CARD_STRING_FIELDS] + list(CARD_OBJECT_FIELDS) + ["outfit", "allow_change_appearance", "purity"]
+    [card_key for card_key, _ in CARD_STRING_FIELDS]
+    + list(CARD_OBJECT_FIELDS)
+    + ["outfit", "allow_change_appearance", "purity", "nsfw_mode"]
 )
 
 # 默认角色卡（蕾伊）字段 → 全局 config 键：卡编辑器改默认角色即写回这些 config 键。
@@ -93,6 +95,12 @@ def parse_allow_change_appearance(raw: Any) -> bool | None:
     return s in _ALLOW_TRUE_WORDS
 
 
+def parse_nsfw_mode(raw: Any) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    return str(raw or "").strip().lower() in _ALLOW_TRUE_WORDS
+
+
 def card_from_state(state: dict[str, Any]) -> dict[str, Any]:
     """从会话 state 抽出可移植角色卡（不含 id）。导出与快照共用。"""
     card: dict[str, Any] = {
@@ -105,6 +113,7 @@ def card_from_state(state: dict[str, Any]) -> dict[str, Any]:
         card[key] = copy.deepcopy(value) if isinstance(value, kind) else kind()
     card["allow_change_appearance"] = session_schema.get_character_value(state, ALLOW_KEY)
     card["purity"] = session_schema.get_character_value(state, "purity")
+    card["nsfw_mode"] = session_schema.get_character_value(state, "nsfw_mode")
     return card
 
 
@@ -123,6 +132,13 @@ def apply_card_to_state(state: dict[str, Any], data: dict[str, Any]) -> None:
     if "allow_change_appearance" in data:
         session_schema.set_character_value(
             state, ALLOW_KEY, parse_allow_change_appearance(data.get("allow_change_appearance"))
+        )
+    if "nsfw_mode" in data:
+        raw = data.get("nsfw_mode")
+        session_schema.set_character_value(
+            state,
+            "nsfw_mode",
+            None if raw in (None, "") else parse_nsfw_mode(raw),
         )
     if "purity" in data:
         raw = data.get("purity")

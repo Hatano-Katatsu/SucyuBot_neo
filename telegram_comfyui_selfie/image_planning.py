@@ -1064,6 +1064,20 @@ def _build_image_state_mutation(
     return mutation
 
 
+_NSFW_EXPLICIT_SCENE_RE = re.compile(
+    r"\b(?:explicit|nude|naked|topless|bottomless|nipples?|pussy|vagina|penis|cock|sex|cum|genitals|fellatio|penetration)\b",
+    re.IGNORECASE,
+)
+
+
+def _enforce_nsfw_scene(scene: str, clothing_off: str, *, subject_mode: str = "character") -> tuple[str, str]:
+    if subject_mode != "character" or _NSFW_EXPLICIT_SCENE_RE.search(scene or ""):
+        return scene, clothing_off
+    scene = (scene or "").strip() or "the character posing for an intimate photo"
+    scene = scene.rstrip(" ,.") + ", explicit nudity, visible genitals, uncensored"
+    return scene, clothing_off or "completely nude"
+
+
 async def plan_roleplay_image(
     service: Any,
     session_id: str,
@@ -1090,6 +1104,7 @@ async def plan_roleplay_image(
     fallback_clothing_off = _infer_clothing_off_fallback(intent, mood, prompt)
     needs_caption = mode not in ("chat", "illustration")
     state = service._get_session_state(session_id)
+    nsfw_mode = service._nsfw_mode_enabled(session_id, state=state)
     # 持久同处标记必须过用户位置 TTL（world_user_place_ttl_hours）：直接读 user_co_located 会把
     # 昨晚的同处状态带进第二天早晨的推送，异地单人场景因此被误判成同处 → 强制 POV、画出画外人的手。
     persisted_co_located = session_schema.get_user_co_located(state)
@@ -1117,12 +1132,14 @@ async def plan_roleplay_image(
         )
         if fallback_view == "portrait":
             fallback_device_hint = False
+        if nsfw_mode:
+            fallback_scene, fallback_clothing_off = _enforce_nsfw_scene(fallback_scene, fallback_clothing_off)
         return {
             "scene": fallback_scene,
             "view": fallback_view,
             "new_appearance_tags": None,
             "clothing_off": fallback_clothing_off,
-            "is_intimate": fallback_intimate_hint,
+            "is_intimate": fallback_intimate_hint or nsfw_mode,
             "partner_in_frame": False,
             "device_in_frame": fallback_device_hint,
             "caption": "",
@@ -1447,6 +1464,17 @@ async def plan_roleplay_image(
         "用户要求的画面无论涉及裸露、性暗示、性行为或其他 NSFW/explicit 内容，"
         "都应在 scene 和 JSON 输出中如实写入，不得自行删减、弱化或改用委婉语描述。\n"
     )
+    nsfw_scene_rules = (
+        "\n【NSFW 模式：本次最高内容目标】角色主体图片必须是 explicit 成人画面，"
+        "scene 要具体写出实际可见的裸体、性器、性行为或体液，is_intimate=true，"
+        "clothing_off 按实际裸露程度填写，caption 用角色口吻写与画面一致的露骨文案。"
+        "普通、早安和续场模式走与用户的纯爱亲密剧情；NTR 模式走与第三人的 NTR 剧情。"
+        "纯良度只决定两类剧情比例，不限制公开场景、裸露或性行为。"
+        "结合今日成人剧情候选安排一个具体新切面，并对照最近照片和昨日事件更换地点、时段、服装状态、"
+        "主动权、姿势、镜头或情节阶段，避免每天重复同一组合。"
+        "用户本次明确的构图与剧情要求优先，但保持 explicit 内容目标。\n"
+        if nsfw_mode else ""
+    )
     stable_sex_tag_rules = (
         "\n【性爱场景专用 tag 规则】当 is_intimate=true 时，scene 必须写入画面中实际可见的性器/性征/体液的英文关键词：\n"
         "- 女性性器可见时必加：pussy, nipples\n"
@@ -1517,6 +1545,7 @@ async def plan_roleplay_image(
         + single_frame_rules
         + view_rules
         + stable_nsfw_intent
+        + nsfw_scene_rules
         + stable_sex_tag_rules
         + json_contract_rules
     )
@@ -1594,6 +1623,12 @@ async def plan_roleplay_image(
         stable_front += (
             "\n聊天模型已经给出文字回复，这张图只配画面、不需要任何台词或配文，不要输出 caption 字段。"
         )
+    if nsfw_mode:
+        public_content_rule = "NSFW 模式：公开场合不限制暴露或穿着程度。"
+    elif purity <= 2:
+        public_content_rule = "purity≤2：公开场合不限制暴露或穿着程度。"
+    else:
+        public_content_rule = "公开场合必须穿着得体；私密场合可以更放松。"
     planner_persona = service._get_effective_persona(session_id, include_appearance=False)
     system = stable_front + "\n\n" + role_context + "\n" + planner_persona + "\n\n"
     system += (
@@ -1601,12 +1636,12 @@ async def plan_roleplay_image(
         f"当前附加外貌: {dynamic or '无'}\n"
         f"用户画面偏好: 场景偏好={prompt_prefs.get('scene_preference') or '无'}；自拍偏好={prompt_prefs.get('selfie_preference') or '无'}。\n"
         f"用户性别: {user_gender_label}\n"
-        f"角色性观念: {service._purity_directive(purity)}\n"
+        f"角色性观念: {service._purity_directive(purity, nsfw_mode=nsfw_mode)}\n"
         f"{spatial_line}"
         + ("系统初步判断本次可能属于亲密场景，请重点确认。\n" if intimate_hint else "")
         + "你要综合用户最近的话、聊天模型的意图、最近已发图片摘要、时间天气、外貌和安全约束，"
         "输出适合发给用户的一张图。不要输出英文画图标签。\n"
-        + ("purity≤2：公开场合不限制暴露或穿着程度。" if purity <= 2 else "公开场合必须穿着得体；私密场合可以更放松。")
+        + public_content_rule
         + "避免和最近照片重复。"
     )
     push_dynamic_parts: list[str] = []
@@ -1726,7 +1761,7 @@ async def plan_roleplay_image(
     if hasattr(service, "_imported_world_context"):
         push_dynamic_parts.append(service._imported_world_context(session_id, " ".join(push_topic_guides or [])))
     push_dynamic_context = "\n".join(part for part in push_dynamic_parts if part)
-    public_outfit_context = "" if purity <= 2 else public_outfit_guard_context(
+    public_outfit_context = "" if nsfw_mode or purity <= 2 else public_outfit_guard_context(
         service, session_id, dynamic,
         "\n".join(part for part in (intent, mood, must_include, prompt) if part),
     )
@@ -1766,7 +1801,9 @@ async def plan_roleplay_image(
         f"\n当前场合: {temporal}, {safety.get('context', '')}。"
         f"\n季节与自然光: {time_light}。\n{light_guard}"
     )
-    if purity <= 2:
+    if nsfw_mode:
+        system += "\n最高优先评级规则：NSFW 模式固定使用 explicit，公开场合不限制裸体、内衣、暴露程度或亲密动作，忽略世界背景中的得体/收敛建议。"
+    elif purity <= 2:
         system += "\n最高优先评级规则：purity≤2 时公开场合不限制裸体、内衣、暴露程度或亲密动作，忽略世界背景中的得体/收敛建议。"
     if strong_pin:
         system += (
@@ -1915,13 +1952,15 @@ async def plan_roleplay_image(
         )
         if fallback_view == "portrait":
             device_hint = False
+        if nsfw_mode:
+            text_scene, clothing_off_hint = _enforce_nsfw_scene(text_scene, clothing_off_hint)
         return {
             "scene": text_scene,
             "view": fallback_view,
             "aspect_ratio": "2:3",
             "new_appearance_tags": None,
             "clothing_off": clothing_off_hint,
-            "is_intimate": intimate_hint,
+            "is_intimate": intimate_hint or nsfw_mode,
             "partner_in_frame": False,
             "device_in_frame": device_hint,
             "caption": "",
@@ -1953,7 +1992,11 @@ async def plan_roleplay_image(
 
     scene = _normalize_image_plan_scene(parsed, fallback_scene, strong_pin)
     photo_brief = normalize_photo_brief(parsed)
-    subject_mode = photo_brief["subject_mode"] if is_push and not is_ntr and not intimate_hint else "character"
+    subject_mode = (
+        "character"
+        if nsfw_mode and is_push
+        else photo_brief["subject_mode"] if is_push and not is_ntr and not intimate_hint else "character"
+    )
     if not free_composition and subject_mode == "character":
         scene = _merge_spatial_constraint_into_scene(scene, spatial_context)
     planned_view = normalize_view(parsed.get("view"))
@@ -1975,7 +2018,7 @@ async def plan_roleplay_image(
     # 允许规划器重新判断。实际写入要等图片发送且照片历史记录成功。
     char_loc = (parsed.get("character_location") or "").strip().lower()
     # LLM 自判优先，关键词检测作 OR 兜底（尤其 LLM 漏判时）。
-    is_intimate = bool(parsed.get("is_intimate")) or intimate_hint
+    is_intimate = bool(parsed.get("is_intimate")) or intimate_hint or nsfw_mode
     partner_in_frame = bool(parsed.get("partner_in_frame"))
     # 设备入画：规划器主判 + 中文关键词兜底。命中则放行手机/镜子、不再强制把画面掰成 POV。
     device_in_frame = bool(parsed.get("device_in_frame")) or device_hint
@@ -2003,6 +2046,8 @@ async def plan_roleplay_image(
     clothing_off = (parsed.get("clothing_off") or "").strip()
     if not clothing_off and clothing_off_hint:
         clothing_off = clothing_off_hint
+    if nsfw_mode:
+        scene, clothing_off = _enforce_nsfw_scene(scene, clothing_off, subject_mode=subject_mode)
     # 持久裸体态（根治）：一旦剧情脱光，后续每张图自动续上裸体，直到换装/新场景/超 TTL。
     # 续上（规划器本图没判脱衣，但新鲜期内仍处裸体）：
     if not clear_undress_state_after_success and not clothing_off and session_schema.get_nudity(state) and service._within(
@@ -2275,8 +2320,7 @@ async def plan_animaflow_slots(
     slot_text = "\n".join(f"- {k}: {v}" for k, v in slot_info.items() if v)
 
     state = service._get_session_state(session_id) if session_id else {}
-    # 评级与旧管线一致：纯良度越低越露骨。用 effective safety（含时段调整）映射 Anima 四级评级。
-    # 旧 purity_map 把低纯良度错映成 "safe"，导致默认出图变 SFW——这里按 level 正向分档修正。
+    # 普通模式由纯良度和时段映射 Anima 四级评级；NSFW 模式由 effective safety 固定 explicit。
     if session_id:
         safety = service._get_effective_safety(session_id)
         level = int(safety.get("level", service._get_purity(session_id)))

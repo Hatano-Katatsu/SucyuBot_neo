@@ -233,6 +233,7 @@ role_defaults:
   negative_prompt: "extra fingers, bad hands, bad anatomy, deformed, disfigured, extra limbs, missing limbs, worst quality, low quality, photorealistic, 3d, censor bar, mosaic"
   dynamic_appearance: ""
   default_purity: ""
+  default_nsfw_mode: false
   outfit_keywords: |
     dress
     shirt

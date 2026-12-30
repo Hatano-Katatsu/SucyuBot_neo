@@ -104,8 +104,8 @@ telegram_comfyui_selfie/
 
 ## 聊天上下文
 
-- 默认第一条 system 是跨角色稳定规则，第二条才是角色身份与人格，以提高跨角色前缀复用；`chat_persona_first=true` 可恢复人格优先的兼容顺序。角色设定的纯良度 ≤ 4 时，在人格之后追加第三条成人向桥段（`CHAT_ADULT_BRIDGE_RULES`），该段只随角色设定的纯良度变化，不含会话级插值。
-- 上下文按稳定度分层：全局规则、角色人格、成人向桥段（按纯良度门控）、低频记忆/历史、外观与世界半稳定槽、checkpoint、未折叠历史、精确时间与本轮输入动态尾部。
+- 默认第一条 system 是跨角色稳定规则，第二条才是角色身份与人格，以提高跨角色前缀复用；`chat_persona_first=true` 可恢复人格优先的兼容顺序。普通模式下角色设定的纯良度 ≤ 4 时，在人格之后追加第三条成人向桥段（`CHAT_ADULT_BRIDGE_RULES`）；NSFW 模式始终追加。该段只随角色设定变化，不含会话级插值。
+- 上下文按稳定度分层：全局规则、角色人格、成人向桥段（按普通模式纯良度或 NSFW 模式门控）、低频记忆/历史、外观与世界半稳定槽、checkpoint、未折叠历史、精确时间与本轮输入动态尾部。
 - 当前时段生活底色位于未折叠历史之后，chat 与 push 都保留，不能插在稳定记忆之前。推送生图规划先放自身固定协议，再保留聊天事实与历史顺序；只把已知默认聊天工具/台词格式规则替换为照片历史解释，不删角色自定义规则。人设与长期记忆只有在系统事实中逐字存在时才消除重复副本。
 - AnimaFlow 条件化字段规则、天气光线以及翻译视角约束通过 `_call_llm(system_tail=...)` 保持 system 权限并后置；固定模板不插入这些本次取值。方向决策的模式与精确时间放在角色/历史材料之后。
 - 天气半稳定槽使用天气描述与温度区间；精确温度只放动态尾部，避免小幅温度变化破坏稳定前缀。
@@ -113,7 +113,7 @@ telegram_comfyui_selfie/
 - 聊天规则常量统一用 FrankenWIRE（TeleWire TRP）编码：冒号 `:` 赋值、箭头 `->` 把触发行为替换成期望行为（不写否定式禁令，避免注意力启动被禁词）、单词间用空格、禁用 `/` `+` `_` `!=` `==` 与全大写标题、标签用单个小写词。角色侧的中文人格内容不参与编码，由用户在 WebUI 里直接写。
 - chat system_static（`CHAT_SYSTEM_STATIC_RULES`）是 `<fmt>` `<tone>` `<tool>` `<photo>` 四个标签，预算 ≤ 700 字；工具「何时调用」以 tools schema 的 description 为单一来源，system 里只留「不在文字里描述工具」一句。具体条目看代码，不在本文件逐条复述以免漂移。
 - 扮演行为规则放动态尾部而非静态前缀：人类感（`CHAT_HUMAN_FEEL_RULES`，含 `<human>` `<play>` `<end>`，针对散文式发言与短句机械发言两种反例）按注意力半衰期靠近输出端，同时不撑大静态前缀预算。
-- 对话推进规则与事实来源优先级（`CHAT_FOCUS_RULES`，`<focus>`）是关于如何取舍背景的元指令，固定放在动态尾部末段、紧贴本轮 user；性爱语言规则（`CHAT_INTIMATE_LANGUAGE_RULES`，`<intimate>`）只在裸体状态或本轮/最近两轮命中 `INTIMATE_SCENE_RE` 时注入尾部；语言理解规则（`<read>`）只对 purity ≥ 5 的角色注入低频对话控制层，与成人向桥段互斥；衣橱清单只在命中 `CLOSET_TRIGGER_RE` 或用户明确要图时注入尾部。发图频率/发图提醒不写进对话 prompt，节奏由 `_judge_image_moment` 单独判断（`selfie_frequency=关闭` 仍写一句硬约束）。
+- 对话推进规则与事实来源优先级（`CHAT_FOCUS_RULES`，`<focus>`）是关于如何取舍背景的元指令，固定放在动态尾部末段、紧贴本轮 user；性爱语言规则（`CHAT_INTIMATE_LANGUAGE_RULES`，`<intimate>`）只在裸体状态或本轮/最近两轮命中 `INTIMATE_SCENE_RE` 时注入尾部；语言理解规则（`<read>`）只对普通模式且 purity ≥ 5 的角色注入低频对话控制层，与成人向桥段互斥；衣橱清单只在命中 `CLOSET_TRIGGER_RE` 或用户明确要图时注入尾部。发图频率/发图提醒不写进对话 prompt，节奏由 `_judge_image_moment` 单独判断（`selfie_frequency=关闭` 仍写一句硬约束）；NSFW 模式额外注入 `CHAT_NSFW_MODE_RULES`，非关闭档最小主动配图间隔为 1 轮，并降低 explicit 配图判断门槛。
 - `_recent_object_repeat_reminder` 以推送 photo_brief 的 `mentioned_objects`/`main_subject` 和用户收口记录为词表：最近 `RECENT_REPLY_CLICHE_WINDOW` 条 assistant 消息（含推送文案）里出现 ≥2 次且用户没提的物件、以及用户已收口的物件，在动态尾部点名不再提；用户本轮主动提到的物件不提醒。
 - `_recent_reply_cliche_reminder` 统计当前短期场景内最近 `RECENT_REPLY_CLICHE_WINDOW` 条 assistant 回复中 `RECENT_REPLY_CLICHE_TERMS` 的出现次数，达 `RECENT_REPLY_CLICHE_MIN_HITS` 次时在动态尾部点名避让（位于对话推进规则之前），打破逐字历史导致的自我腔调模仿；切场景后重新计数，无命中不注入。
 - 背景层不得放导演指令：角色历史提要只写「关系/剧情惯性」「角色心理与心情界定」「未解事件」三段，不生成「新一天演绎提示/可用钩子」；「未解事件」只收用户参与的约定、问题和主线转折（最多 4 条），不收角色自己的家务琐事、照顾清单和用户没接的反复提起；旧提要里残留的导演段由 `prompt_layout.strip_directive_sections` 在聊天读取、提要再生成输入和生活线材料中统一剥离；生活底色按 `texture_slots` 只注入当前时段一条 ≤ 20 字的事实句；聊天动态尾部不带生图规划器材料（自然光硬规则、场景约束/推荐视角）。
@@ -145,7 +145,7 @@ telegram_comfyui_selfie/
 - checkpoint、context_meta、长期记忆查询有会话级读缓存；写入操作（upsert_checkpoint、add_memory 等）失效对应缓存键。
 - dream、checkpoint、记忆与角色历史必须保持视角：User 是人类用户，Assistant/第一人称“我”是 bot 角色。
 
-## 外观、衣柜与纯良度
+## 外观、衣柜与剧情模式
 
 - 衣柜异步分类返回后必须基于最新状态合并，不能用 await 前的旧快照覆盖并发修改。
 - 结构化工具同一次调用中可先换装再设置新衣物的部件状态；存在性校验应在换装合并后执行。
@@ -154,8 +154,8 @@ telegram_comfyui_selfie/
 - 规划器一次性换装（`new_appearance_tags` 过显式换装闸：本轮请求参数或最近对话含明确换装词）按槽位覆盖本图的衣柜标签（连衣裙与上衣/下装互斥，未撞槽保留），并在图片成功后经 `outfit_commit` 提交衣柜、解除裸体与撞槽部件状态；发/瞳/other 槽不随单图提交。
 - 场景衣物清洗的状态谓语尾巴不得越过 while/when/as 等从句连接词，避免把衣物后的人物动作一起删除。
 - 衣柜 reset、WebUI 清除部件状态、新场景切换都必须同时清理 nudity 状态。
-- `purity > 2` 时，公开场合对裸体、乳头/下体暴露及明显私密穿着执行护栏。
-- **`purity <= 2` 时，不对公开场合下的任何暴露情况施加限制。** 该规则优先于世界上下文中的“得体/克制”建议，确定性 prompt 清洗与 LLM planner 都必须放行用户要求。
+- 普通模式 `purity > 2` 时，公开场合对裸体、乳头/下体暴露及明显私密穿着执行护栏；`purity <= 2` 不施加限制。该规则优先于世界上下文中的“得体/克制”建议，确定性 prompt 清洗与 LLM planner 都必须放行用户要求。
+- 角色卡 `nsfw_mode` 的默认配置键为 `default_nsfw_mode`。开启后固定 explicit 评级，取消纯良度的内容/场合限制，聊天积极配合成人剧情与配图，规划器对漏判场景补 explicit 裸体兜底；`selfie_frequency=关闭` 仍尊重关闭设置。此时 purity 仅表示剧情比例：NTR=(10-purity)/11、纯爱=(purity+1)/11，-1 为纯 NTR、10 为纯爱；推送逐次按比例选择，显式 NTR 入口保持 NTR，不再使用冷落周期阶段。
 
 ## 生图与 PromptSlots
 
@@ -172,18 +172,19 @@ telegram_comfyui_selfie/
 - 场景衣物冲突采用精确删除，不生成 `the current outfit` 等不可渲染占位语，也不能误删人物动作。
 - 画幅只允许 2:3 或 3:2；负向提示词压制 split screen、grid、multiple panels、collage。
 - AnimaFlow 请求只发送规划器选出的 `aspect_ratio`，不发送 `width`/`height`；实际尺寸由 AnimaFlow 按服务端 `target_megapixels`（默认约 1MP）换算并对齐。WebUI 的宽高只属于原生 ComfyUI 后端，启用 AnimaFlow 时折叠。
-- 任何场景都不自动追加性/裸露类反词（`no panties`、`bottomless`、`nsfw`、`nude` 等）；只有「公开场景且 purity>2」的护栏路径按最精简集追加防走光反词（`nude, topless, bottomless`，各表一种裸露程度、无同义重复），其余场景完全靠正向提示控制。
+- 任何场景都不自动追加性/裸露类反词（`no panties`、`bottomless`、`nsfw`、`nude` 等）；只有「普通模式、公开场景且 purity>2」的护栏路径按最精简集追加防走光反词（`nude, topless, bottomless`，各表一种裸露程度、无同义重复），其余场景完全靠正向提示控制。
 - AnimaFlow 源码不随 Bot 仓库分发；运行时以 `/anima/workflows` 为工作流单一来源，再按目录动态加载选中工作流的 schema、knowledge 与 generate 端点，禁止维护本地工作流清单。管理员开关默认关闭；每次开启都重新发现目录，切换工作流时用其动态默认值重置 cfg/steps。发现目录或工作流资源失败时，只通过外部 HTTP 接口回退到旧 `turbo_v1` 协议，不重新内置插件源码。cfg=1 时不构造任何负面字段，仅在 nsfw/explicit 的正面 tags 末尾追加 `no mosaic, uncensored`。
 - AnimaFlow slots 规划（`plan_animaflow_slots`）在 LLM 输出后有确定性身份终裁（`_enforce_animaflow_identity`）：源槽位（effective/one_shot appearance）里的发/瞳标签必须逐字保留在 appearance 字段，输出中与源冲突的发色/瞳色（含 tags 自然语言）一律改回源颜色；`white hair ribbon` 等发饰不算发色，源无颜色信息时不做颜色裁决。
 
 ## 调度与世界状态
 
 - 生活线长/中期目标上限只统计 active；已完成/放弃的目标独立保留最近 32 条及仍被引用的记录，读取旧数据、增量更新和 WebUI 编辑遵守同一规则。自动全量更新不能复活已结束 ID；缺少活动目标时最多补建一次，仍缺失则更新失败，不假报成功。无模型回退也保留历史目标。
+- NSFW 模式的生活线以角色卡快照中的开关和 purity 生成 explicit 成人剧情事件，按 NTR/纯爱比例分配，并要求每天更换地点、时段、服装状态、主动权、姿势、镜头或情节阶段；无模型回退同样按日期生成不同候选。推送侧将候选标为成人剧情并保持 source_ref，不改写成普通日常分享。
 - 成功照片上的用户反馈保留原话和消息 ID，Telegram 显式回复准确关联原照片，非引用短答不自动当作剧情进展。反馈随角色照片历史隔离，并进入生活线材料；建议不是完成证据，明确暂停相关事项须遵守话题边界。
 - 会话级 push_diagnostics 保存最近 7 天、最多 256 条推送尝试/重规划/发送/跳过/失败结果，记录角色、模式、原因码、来源版本及成功 message_id，不保存完整提示词、凭据或异常响应正文。
 - `scripts/push_quality_metrics.py --since <带时区的ISO时间> [--until <结束时间>]` 只读统计缓存、成功照片类型、推送诊断和相关用户反馈；统计受各记录的保留范围限制，不可当作全量回复率。
 
-- dream 的每日执行独立于推送开关和推送次数限制；到角色起床时间后可单独运行。NTR/纯洁度自动覆盖（purity<0、超阈值、purity==0 随机）只作用于未显式指定 morning 的推送；显式 morning 保持 morning 语义（含 dream）。NTR 推送在今日尚未 dream 时也会在正文生成前补跑一次 dream（`_dream_done_today` 按 context_meta.last_dream_at 去重），保证非激活角色（无 scheduler daily-wake 兜底）的日记/角色背景不因被覆盖而停更。
+- dream 的每日执行独立于推送开关和推送次数限制；到角色起床时间后可单独运行。普通模式的 NTR/纯洁度自动覆盖（purity<0、超阈值、purity==0 随机）只作用于未显式指定 morning 的推送；显式 morning 保持 morning 语义（含 dream）。NSFW 模式改用上述 NTR/纯爱比例逐次选择。NTR 推送在今日尚未 dream 时也会在正文生成前补跑一次 dream（`_dream_done_today` 按 context_meta.last_dream_at 去重），保证非激活角色（无 scheduler daily-wake 兜底）的日记/角色背景不因被覆盖而停更。
 - dream 在起床时间整理并归档前一天日记；每日推送次数是包含固定早安与固定晚安在内的总配额，1 次时仅发早安。晚间作息按下一自然日是否为休息日选择睡觉时间，固定晚安复用普通/NTR 推送并只注入临时晚安引导。
 - dream 从最旧未处理消息开始按完整轮次和字符预算分页，日记、记忆链全部成功后只推进本页真实消息边界，剩余积压留给下一次继续。
 - 业务后台协程统一通过 `_spawn_background()` 登记作用域与停机策略；完成回调必须消费异常并清理兼容 task map，停机在关闭 HTTP 前取消或排空。

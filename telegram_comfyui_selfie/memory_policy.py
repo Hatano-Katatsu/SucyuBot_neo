@@ -5,6 +5,7 @@ import logging
 import re
 from typing import Any
 
+from . import character_card
 from . import session_schema
 from .memory import (
     USER_PROFILE_KIND,
@@ -187,6 +188,7 @@ class MemoryPolicyMixin:
             ("当前临时外型", outfit),
             ("当前画风", card.get("style") or ""),
             ("当前纯良度", "" if card.get("purity") is None else str(card.get("purity"))),
+            ("NSFW 模式", "开启" if character_card.parse_nsfw_mode(card.get("nsfw_mode")) else "关闭"),
             ("当前空间关系", card.get("relationship") or ""),
         ]
 

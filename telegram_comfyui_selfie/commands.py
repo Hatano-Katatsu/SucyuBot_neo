@@ -228,7 +228,7 @@ class CommandHandlersMixin:
         (
             "purity",
             "第 8/9 步：纯良度设置为多少？\n"
-            "输入 0-10 的整数，数字越高越保守；也可以回复 auto。",
+            "输入 -1~10 的整数；普通模式越高越保守，NSFW 模式下 -1 为纯 NTR、10 为纯爱；也可以回复 auto。",
         ),
         (
             "push_frequency",
@@ -377,10 +377,10 @@ class CommandHandlersMixin:
             if val not in ("auto", "默认", "自动", "reset"):
                 try:
                     num = int(val)
-                    if num < 0 or num > 10:
+                    if num < -1 or num > 10:
                         raise ValueError
                 except ValueError:
-                    await self.send_message(chat_id, "纯良度请输入 0-10 的整数，或 auto。")
+                    await self.send_message(chat_id, "纯良度请输入 -1~10 的整数，或 auto。")
                     return False
         if key == "schedule":
             val = answer.strip().lower()
@@ -1845,8 +1845,7 @@ class CommandHandlersMixin:
         lines.append(f"画风: {self._get_current_style(session_id)}")
         if session_schema.get_outfit(state):
             lines.append(f"外型覆盖: {session_schema.get_outfit(state)}")
-        purity = self._get_purity(session_id)
-        lines.append(f"纯良度: {purity}/10 | NTR 周期: {self._compute_ntr_threshold(purity)}天")
+        lines.append(self._purity_status_text(session_id))
         lines.append(f"城市: {self._get_session_cfg(session_id, 'location', '上海')} | 时区: UTC{float(self._get_session_cfg(session_id, 'timezone_offset', '8')):+g}")
         await self.send_message(chat_id, "\n".join(lines))
 
@@ -1865,7 +1864,7 @@ class CommandHandlersMixin:
     def _reset_session_customization(self, state: dict[str, Any]):
         """把单个会话恢复到"未设角色、走全局默认人设"的干净状态。
 
-        清空所有 custom_* 覆盖、临时外型、人格/角色标记位、纯良度覆盖、整个角色档案池，
+        清空所有 custom_* 覆盖、临时外型、人格/角色标记位、纯良度与 NSFW 覆盖、整个角色档案池，
         并重置对话上下文。重置对话上下文是必须的：否则 chat_history 里旧角色口吻的历史
         发言会被重新喂回模型，导致即使系统提示已换成默认人设，模型仍沿用旧人设回应。
         """
@@ -1881,6 +1880,7 @@ class CommandHandlersMixin:
         session_schema.set_character_value(state, "persona_user_set", False)
         session_schema.set_character_value(state, "purity", None)
         session_schema.set_character_value(state, "purity_user_set", False)
+        session_schema.set_character_value(state, "nsfw_mode", None)
         session_schema.set_daily_trigger_date(state, "")  # 让随机推送计划按全局默认重新生成
         session_schema.get_saved_characters(state).clear()  # 清空本会话角色池
         state.pop("life_profile", None)
@@ -1968,7 +1968,9 @@ class CommandHandlersMixin:
         for _key, (state_key, kind) in character_card.CARD_OBJECT_FIELDS.items():
             session_schema.set_character_value(state, state_key, kind())
         if not payload.get("is_default"):
-            self._apply_character_payload(state, payload)
+            next_payload = dict(payload)
+            next_payload.setdefault("nsfw_mode", None)
+            self._apply_character_payload(state, next_payload)
             return
         for key in SESSION_CUSTOM_RESET_KEYS:
             session_schema.set_character_value(state, key, "")
@@ -1977,6 +1979,7 @@ class CommandHandlersMixin:
         session_schema.set_character_value(state, "persona_user_set", False)
         session_schema.set_character_value(state, "purity", None)
         session_schema.set_character_value(state, "purity_user_set", False)
+        session_schema.set_character_value(state, "nsfw_mode", None)
 
     @staticmethod
     def _character_export_payload(state: dict[str, Any]) -> dict[str, Any]:
@@ -2011,9 +2014,8 @@ class CommandHandlersMixin:
         text = arg.strip().lower()
         state = self._get_session_state(session_id)
         if not text:
-            p = self._get_purity(session_id)
             src = "手动设定" if session_schema.get_character_value(state, "purity_user_set", False) else "自动/默认"
-            await self.send_message(chat_id, f"当前纯良度: {p}/10（{src}）\nNTR 触发周期: {self._compute_ntr_threshold(p)}天\n用法: /纯良度 -1~10 或 /纯良度 auto")
+            await self.send_message(chat_id, f"当前{self._purity_status_text(session_id)}（{src}）\n用法: /纯良度 -1~10 或 /纯良度 auto")
             return
         if text in ("auto", "默认", "reset", "自动"):
             session_schema.set_character_value(state, "purity", None)
@@ -2029,7 +2031,7 @@ class CommandHandlersMixin:
         session_schema.set_character_value(state, "purity", val)
         session_schema.set_character_value(state, "purity_user_set", True)
         self._save_session_state(session_id, state)
-        await self.send_message(chat_id, f"纯良度已设定为 {val}/10\nNTR 触发周期: {self._compute_ntr_threshold(val)}天")
+        await self.send_message(chat_id, f"已更新：{self._purity_status_text(session_id)}")
 
     async def cmd_push_frequency(self, chat_id, session_id, arg):
         text = arg.strip().lower()
@@ -2616,6 +2618,7 @@ class CommandHandlersMixin:
         threshold = self._compute_ntr_threshold(purity)
         stage = self._compute_ntr_stage(days, threshold)
         names = {0: "无", 1: "不安(25%)", 2: "难受(50%)", 3: "幽怨(75%)", 4: "好感归零(90%)", 5: "背叛(100%)"}
+        stage_text = "按剧情比例选择" if self._nsfw_mode_enabled(session_id, state=state) else names.get(stage, "?")
         await self.send_message(
             chat_id,
             f"当前本地时间: {now.strftime('%H:%M')} (UTC{now.strftime('%z')})\n"
@@ -2623,8 +2626,8 @@ class CommandHandlersMixin:
             f"今日随机推送点: {', '.join(session_schema.get_daily_trigger_times(state)) or '未生成'}\n"
             f"已完成随机推送点: {', '.join(session_schema.get_daily_triggered_times(state)) or '无'}\n"
             f"今日早安推送: {'已发送' if session_schema.get_last_morning_greet_date(state) == now.strftime('%Y-%m-%d') else '待发送'}\n"
-            f"纯良度: {purity}/10 | NTR 触发周期: {threshold}天\n"
-            f"NTR 阶段: {names.get(stage, '?')} | 已冷落: {days:.1f}天",
+            f"{self._purity_status_text(session_id)}\n"
+            f"NTR 阶段: {stage_text} | 已冷落: {days:.1f}天",
         )
 
     async def cmd_management(self, chat_id, session_id, arg):

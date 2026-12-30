@@ -711,6 +711,7 @@ function renderCharacterForm() {
     characterPill("作息", characterScheduleSummary(char)),
     characterPill("画风", char.style || "不注入"),
     characterPill("纯良度", char.purity ?? "-"),
+    characterPill("NSFW", char.nsfw_mode === true || char.nsfw_mode === "true" ? "开启" : "关闭"),
     characterPill("自动换装", autoChange),
   ].join("");
   overview.innerHTML = `

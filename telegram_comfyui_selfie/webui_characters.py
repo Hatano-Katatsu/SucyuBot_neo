@@ -393,6 +393,7 @@ def _switch_state_to_selected_character(service, session_id: str, state: dict[st
         session_schema.set_character_value(state, "persona_user_set", False)
         session_schema.set_character_value(state, "purity", None)
         session_schema.set_character_value(state, "purity_user_set", False)
+        session_schema.set_character_value(state, "nsfw_mode", None)
     else:
         # 本函数只在切换角色时调用：包括 None 在内都应用目标卡自己的 purity，
         # 避免沿用上一个角色的会话覆盖。

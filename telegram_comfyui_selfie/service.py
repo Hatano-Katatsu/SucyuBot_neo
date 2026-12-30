@@ -13,6 +13,7 @@ from typing import Any
 import aiohttp
 
 from . import appearance as appearance_rules
+from . import character_card
 from . import generation as image_generation
 from . import prompt_intake
 from . import session_schema
@@ -352,6 +353,32 @@ class TelegramComfyUIService(
                 pass
         return 1
 
+    def _card_purity(self, card: dict[str, Any]) -> int:
+        raw = card.get("purity")
+        if raw in (None, ""):
+            raw = self.config.get("default_purity", "")
+        try:
+            return max(-1, min(10, int(raw)))
+        except (TypeError, ValueError):
+            return 1
+
+    def _card_nsfw_mode(self, card: dict[str, Any]) -> bool:
+        raw = card.get("nsfw_mode")
+        if raw in (None, ""):
+            raw = self.config.get("default_nsfw_mode", False)
+        return character_card.parse_nsfw_mode(raw)
+
+    def _nsfw_mode_enabled(self, session_id: str, *, state: dict[str, Any] | None = None) -> bool:
+        if not session_id and state is None:
+            return character_card.parse_nsfw_mode(self.config.get("default_nsfw_mode", False))
+        state = state if state is not None else self._get_session_state(session_id)
+        return self._card_nsfw_mode(character_card.card_from_state(state))
+
+    @staticmethod
+    def _ntr_story_ratio(purity: int) -> float:
+        purity = max(-1, min(10, int(purity)))
+        return (10 - purity) / 11
+
     @staticmethod
     def _compute_ntr_threshold(purity: int) -> int:
         if purity < 0:
@@ -380,6 +407,8 @@ class TelegramComfyUIService(
         return 0
 
     def _get_effective_safety(self, session_id: str) -> dict[str, Any]:
+        if self._nsfw_mode_enabled(session_id):
+            return {"level": 0, "tag": "explicit", "context": "NSFW 模式：explicit 剧情"}
         purity = self._get_purity(session_id)
         now = self._session_now(session_id)
         period = self._get_time_context(session_id, now=now).get("period") or self._get_time_period(now.hour)
@@ -442,7 +471,15 @@ class TelegramComfyUIService(
 
 
     @staticmethod
-    def _purity_directive(purity: int) -> str:
+    def _purity_directive(purity: int, *, nsfw_mode: bool = False) -> str:
+        if nsfw_mode:
+            ntr_ratio = (10 - max(-1, min(10, int(purity)))) / 11
+            pure_ratio = 1 - ntr_ratio
+            return (
+                "NSFW 模式中纯良度只表示剧情配比，不限制裸露、性描写或公开场景。"
+                f"NTR 剧情占 {ntr_ratio:.1%}，纯爱剧情占 {pure_ratio:.1%}；"
+                "-1 为纯 NTR，10 为纯爱。角色主动发起新剧情时按此比例选择；用户明确要求的剧情方向优先。"
+            )
         if purity <= 0:
             return "你是纯粹的性欲化身：无条件且主动地发情，频繁发送挑逗自拍，也可能主动制造 NTR 危机感。"
         if purity <= 2:
@@ -456,6 +493,13 @@ class TelegramComfyUIService(
         if purity <= 9:
             return "你性格保守，不轻易越界；只有在对方持续引导下才一点点打开心扉。"
         return "你是纯洁的天使，完全不涉及任何性相关内容，言行永远纯真 safe。"
+
+    def _purity_status_text(self, session_id: str) -> str:
+        purity = self._get_purity(session_id)
+        if self._nsfw_mode_enabled(session_id):
+            ntr_ratio = self._ntr_story_ratio(purity)
+            return f"NSFW 模式: 开启 | 纯良度: {purity}/10 | NTR: {ntr_ratio:.1%} | 纯爱: {1 - ntr_ratio:.1%}"
+        return f"纯良度: {purity}/10 | NTR 周期: {self._compute_ntr_threshold(purity)}天"
 
     def _get_user_gender(self, session_id: str = "") -> str:
         """用户自己的性别（male/female/空）：只在用户身体明确入画时决定局部身体词。"""
@@ -1833,5 +1877,5 @@ class TelegramComfyUIService(
                 sec = time.time() - last
                 ago = f"{int(sec // 60)}分钟前" if sec < 3600 else f"{int(sec // 3600)}小时前" if sec < 86400 else f"{int(sec // 86400)}天前"
             push = f"{len(session_schema.get_daily_triggered_times(state))}/{len(session_schema.get_daily_trigger_times(state))}" if session_schema.get_daily_trigger_times(state) else "关闭"
-            lines.append(f"{sid}\n  角色: {state.get('custom_character') or '(未设定)'} | 纯良度: {self._get_purity(sid)}/10\n  上次互动: {ago} | 今日推送: {push}")
+            lines.append(f"{sid}\n  角色: {state.get('custom_character') or '(未设定)'} | {self._purity_status_text(sid)}\n  上次互动: {ago} | 今日推送: {push}")
         return "\n".join(lines)

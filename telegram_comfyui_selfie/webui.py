@@ -13,6 +13,7 @@ from aiohttp import web
 
 from . import session_schema
 from . import appearance as appearance_rules
+from . import character_card
 from .command_aliases import COMMAND_ALIAS_GROUPS
 from .deletion_runtime import (
     DeletionBusyError,
@@ -521,6 +522,7 @@ def session_summary(service, session_id: str, state: dict[str, Any]) -> dict[str
         "character": character_value(state, "custom_character", "") or "",
         "series": character_value(state, "custom_series", "") or "",
         "purity": service._get_purity(session_id),
+        "nsfw_mode": service._nsfw_mode_enabled(session_id, state=state),
         "style": service._get_current_style(session_id),
         "location": service._get_session_cfg(session_id, "location", ""),
         "timezone": service._get_session_cfg(session_id, "timezone_offset", ""),
@@ -1241,6 +1243,12 @@ def _update_session_locked(service, sid: str, payload: dict[str, Any]):
         else:
             session_schema.set_character_value(state, "purity", None)
             session_schema.set_character_value(state, "purity_user_set", False)
+    if "nsfw_mode" in payload:
+        session_schema.set_character_value(
+            state,
+            "nsfw_mode",
+            character_card.parse_nsfw_mode(payload.get("nsfw_mode")),
+        )
     if "custom_allow_llm_change_appearance" in payload:
         value = payload["custom_allow_llm_change_appearance"]
         if value in ("", None, "default"):
